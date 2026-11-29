@@ -22,14 +22,14 @@ function isHardcoded(email: string): boolean {
   return !!domain && PREVIOUSLY_EMAILED.has(domain);
 }
 
-type Client = ReturnType<typeof createClient>;
-let client: Client | null = null;
+// Loosely typed on purpose: node-redis' generic client types differ between versions and can fail the build.
+let client: any = null;
 
 // Reused across warm invocations; created lazily on first use.
-async function redis(): Promise<Client> {
+async function redis(): Promise<any> {
   if (!client) {
-    const c = createClient({ url: process.env.REDIS_URL });
-    c.on("error", (e) => console.error("redis:", e.message));
+    const c: any = createClient({ url: process.env.REDIS_URL });
+    c.on("error", (e: Error) => console.error("redis:", e.message));
     await c.connect();
     client = c;
   }
