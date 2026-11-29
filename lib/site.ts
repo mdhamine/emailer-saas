@@ -186,9 +186,10 @@ export async function findSite(l: Launch): Promise<string | null> {
     if (await looksRight(guess, name)) return guess;
   }
 
-  // 2) Product Hunt's own redirect is authoritative: trust it, no name check
+  // 2) Product Hunt's redirect. Use it right away if the page checks out; otherwise keep it
+  //    as a fallback and let search / Groq try first (same order as the original code).
   const resolved = await resolvePhRedirect(l.website, name);
-  if (resolved) return resolved;
+  if (resolved && (await looksRight(resolved, name))) return resolved;
 
   // 3) Real web search (only if BRAVE_API_KEY is set)
   const searched = await searchSite(l);
@@ -197,6 +198,12 @@ export async function findSite(l: Launch): Promise<string | null> {
   // 4) Last resort: LLM guess from memory
   const guessed = await guessWithGroq(l);
   if (guessed) return guessed;
+
+  // 5) Nothing verified anything better: use the unverified redirect target rather than lose the launch
+  if (resolved) {
+    why(name, "using_unverified_redirect", { resolved });
+    return resolved;
+  }
 
   why(name, "no_site", { website: l.website.slice(0, 80) });
   return null;
