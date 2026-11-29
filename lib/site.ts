@@ -21,8 +21,13 @@ function isBadHost(u: string): boolean {
 }
 
 // One log line per failure so Vercel logs say exactly why a launch ended up as no_site.
+const notes: string[] = [];
+export function takeSiteNotes(): string[] {
+  return notes.splice(0, notes.length);
+}
 function why(name: string, step: string, extra: Record<string, unknown> = {}) {
   console.log(JSON.stringify({ event: "site", name, step, ...extra }));
+  notes.push(`${name}: ${step} ${Object.keys(extra).length ? JSON.stringify(extra).slice(0, 220) : ""}`.trim());
 }
 
 // Confirm the URL loads and the page mentions the product. Used only for GUESSES (domain-name,
@@ -144,6 +149,7 @@ async function groq(prompt: string): Promise<string> {
 }
 
 async function guessWithGroq(l: Launch): Promise<string | null> {
+  why(l.name, "groq_attempt", { keySet: !!process.env.GROQ_API_KEY });
   const prompt = `What is the official website (homepage) of this startup, which launched on Product Hunt?
 
 Name: ${l.name}
