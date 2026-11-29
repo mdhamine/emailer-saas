@@ -1,9 +1,11 @@
 import { fetchLaunches, dayWindow } from "../lib/producthunt";
 import { findContact } from "../lib/finder";
+import { findSite, takeSiteNotes } from "../lib/site";
 
 // Read-only debug endpoint. Open in a browser:
 //   /api/launches?key=YOUR_CRON_SECRET                 -> list fetched launches (+ any direct productLinks)
 //   /api/launches?key=...&check=1                      -> also try to find an email for the first 10
+//   /api/launches?key=...&sites=1                      -> run the site lookup (incl. Groq) on the first 4 launches, no emails sent
 //   /api/launches?key=...&probe=1                      -> show what the first launch's website link returns from Vercel
 //   /api/launches?key=...&date=2026-11-24&n=20         -> specific UTC day, max 20 launches
 // Delete this file when you no longer need it.
@@ -17,6 +19,7 @@ export async function GET(req: Request): Promise<Response> {
   const n = Math.min(Number(url.searchParams.get("n") ?? 40), 40);
   const check = url.searchParams.get("check") === "1";
   const probe = url.searchParams.get("probe") === "1";
+  const sites = url.searchParams.get("sites") === "1";
 
   try {
     const launches = await fetchLaunches(window, n);
@@ -33,6 +36,17 @@ export async function GET(req: Request): Promise<Response> {
           }
         }),
       );
+    }
+
+    const siteResults: Record<string, string | null> = {};
+    if (sites) {
+      for (const l of launches.slice(0, 4)) {
+        try {
+          siteResults[l.id] = await findSite(l);
+        } catch (e) {
+          siteResults[l.id] = `error: ${(e as Error).message}`;
+        }
+      }
     }
 
     let probeResult: unknown = undefined;
@@ -63,6 +77,12 @@ export async function GET(req: Request): Promise<Response> {
     return Response.json({
       window,
       count: launches.length,
+      env: {
+        GROQ_API_KEY: process.env.GROQ_API_KEY ? "set" : "MISSING",
+        REDIS_URL: process.env.REDIS_URL ? "set" : "MISSING",
+        BRAVE_API_KEY: process.env.BRAVE_API_KEY ? "set" : "MISSING",
+      },
+      siteNotes: sites ? takeSiteNotes() : undefined,
       probe: probeResult,
       launches: launches.map((l) => ({
         name: l.name,
@@ -70,6 +90,7 @@ export async function GET(req: Request): Promise<Response> {
         website: l.website,
         productLinks: l.productLinks,
         ...(check && l.id in emails ? { email: emails[l.id] } : {}),
+        ...(sites && l.id in siteResults ? { site: siteResults[l.id] } : {}),
       })),
     });
   } catch (e) {
