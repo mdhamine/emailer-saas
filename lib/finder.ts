@@ -1,3 +1,5 @@
+import { getDomain } from "tldts";
+
 const PATHS = ["/contact", "/contact-us", "/about", "/about-us", "/team", "/company", "/support", "/privacy", "/terms"];
 const UA =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -10,7 +12,7 @@ const HEADERS = {
 const EMAIL_RE = /[a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}/gi;
 const FILE_EXT = /\.(png|jpe?g|gif|svg|webp|avif|css|js|woff2?|ico)$/i;
 const BAD_LOCAL =
-  /^(no-?reply|do-?not-?reply|abuse|postmaster|privacy|legal|dmarc|unsubscribe|mailer-daemon|sentry|webmaster|security|dpo|gdpr)/i;
+  /^(no-?reply|do-?not-?reply|abuse|postmaster|privacy|legal|dmarc|unsubscribe|mailer-daemon|sentry|webmaster|security|dpo|gdpr|careers?|jobs?|recruit|feedback|research|hr$)/i;
 const GENERIC = /^(hello|hi|hey|contact|info|support|team|help|sales|admin|office|press|hola)$/i;
 const BAD_DOMAINS = new Set(["example.com", "domain.com", "email.com", "sentry.io", "yourdomain.com", "wixpress.com"]);
 
@@ -91,7 +93,7 @@ function visibleText(html: string): string {
 }
 
 function rootDomain(host: string): string {
-  return host.replace(/^www\./, "").split(".").slice(-2).join(".");
+  return getDomain(host) ?? host.replace(/^www\./, "");
 }
 
 function extract(html: string, found: Map<string, { mailto: boolean; page: string }>, page: string) {
