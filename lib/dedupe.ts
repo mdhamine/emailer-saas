@@ -1,54 +1,68 @@
-import fs from "node:fs";
-import path from "node:path";
+import { createClient } from "redis";
 import { getDomain } from "tldts";
 
-const FILE = process.env.EMAILED_FILE || "data/emailed.json";
-const FREE = new Set([
-  "gmail.com",
-  "outlook.com",
-  "yahoo.com",
-  "hotmail.com",
-  "icloud.com",
+// Free-mail providers: dedupe by exact address, since the domain says nothing about the company.
+const FREE = new Set(["gmail.com", "outlook.com", "yahoo.com", "hotmail.com", "icloud.com", "proton.me", "protonmail.com"]);
+
+// Already emailed before Redis dedupe existed. Never email these again.
+const PREVIOUSLY_EMAILED = new Set([
+  "depost.ai",
+  "ixian.au",
+  "chickytutor.com",
+  "ploid.ai",
+  "arbitrica.com",
+  "rankthesearch.com",
+  "roadcube.com",
+  "stacktrace.ai",
+  "overads.io",
 ]);
 
-type Store = {
-  domains: Record<string, string>;
-  addresses: Record<string, string>;
-};
+function isHardcoded(email: string): boolean {
+  const domain = getDomain(email.trim().toLowerCase().split("@").pop() ?? "");
+  return !!domain && PREVIOUSLY_EMAILED.has(domain);
+}
 
-function load(): Store {
-  try {
-    return JSON.parse(fs.readFileSync(FILE, "utf8"));
-  } catch {
-    return { domains: {}, addresses: {} };
+type Client = ReturnType<typeof createClient>;
+let client: Client | null = null;
+
+// Reused across warm invocations; created lazily on first use.
+async function redis(): Promise<Client> {
+  if (!client) {
+    const c = createClient({ url: process.env.REDIS_URL });
+    c.on("error", (e) => console.error("redis:", e.message));
+    await c.connect();
+    client = c;
   }
+  return client;
 }
 
-function save(s: Store) {
-  fs.mkdirSync(path.dirname(FILE), { recursive: true });
-  fs.writeFileSync(FILE, JSON.stringify(s, null, 2));
-}
-
-function parse(email: string) {
+function keyFor(email: string): string | null {
   const e = email.trim().toLowerCase();
-  return { email: e, domain: getDomain(e.split("@").pop() ?? "") };
+  const domain = getDomain(e.split("@").pop() ?? "");
+  if (!domain) return null;
+  return FREE.has(domain) ? `emailed:addr:${e}` : `emailed:domain:${domain}`;
 }
 
-// True if we've already emailed this company (or this exact address for free-mail).
-export function alreadyEmailed(email: string): boolean {
-  const { email: e, domain } = parse(email);
-  if (!domain) return true; // unparseable address: skip it
-  const s = load();
-  return FREE.has(domain) ? e in s.addresses : domain in s.domains;
+// Cheap read-only check (use before spending time on pitch writing).
+export async function alreadyEmailed(email: string): Promise<boolean> {
+  if (isHardcoded(email)) return true;
+  const key = keyFor(email);
+  if (!key) return true; // unparseable address: skip it
+  return (await (await redis()).exists(key)) === 1;
 }
 
-// Call only after a send succeeds.
-export function markEmailed(email: string) {
-  const { email: e, domain } = parse(email);
-  if (!domain) return;
-  const s = load();
-  const now = new Date().toISOString();
-  if (FREE.has(domain)) s.addresses[e] = now;
-  else s.domains[domain] = now;
-  save(s);
+// Atomically reserve this company/address BEFORE sending. Returns true only for the first caller,
+// so two launches from the same domain can never both send, even within one run.
+export async function claim(email: string): Promise<boolean> {
+  if (isHardcoded(email)) return false;
+  const key = keyFor(email);
+  if (!key) return false;
+  const r = await (await redis()).sendCommand(["SET", key, new Date().toISOString(), "NX"]);
+  return r === "OK";
+}
+
+// Undo a claim if the send fails, so the company isn't blocked forever by an email that never went out.
+export async function release(email: string): Promise<void> {
+  const key = keyFor(email);
+  if (key) await (await redis()).del(key);
 }
