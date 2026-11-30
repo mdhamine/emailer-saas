@@ -7,7 +7,7 @@ import { findSite, takeSiteNotes } from "../lib/site";
 //   /api/launches?key=...&check=1                      -> also try to find an email for the first 10
 //   /api/launches?key=...&sites=1                      -> run the site lookup (incl. Groq) on the first 4 launches, no emails sent
 //   /api/launches?key=...&probe=1                      -> show what the first launch's website link returns from Vercel
-//   /api/launches?key=...&date=2026-11-24&n=20         -> specific UTC day, max 20 launches
+//   /api/launches?key=...&date=2026-11-24&n=200        -> specific UTC day, max 200 launches
 // Delete this file when you no longer need it.
 export async function GET(req: Request): Promise<Response> {
   const url = new URL(req.url);
@@ -16,7 +16,7 @@ export async function GET(req: Request): Promise<Response> {
   }
 
   const window = dayWindow(url.searchParams.get("date") ?? undefined);
-  const n = Math.min(Number(url.searchParams.get("n") ?? 40), 100);
+  const n = Math.min(Number(url.searchParams.get("n") ?? 40), 200);
   const check = url.searchParams.get("check") === "1";
   const probe = url.searchParams.get("probe") === "1";
   const sites = url.searchParams.get("sites") === "1";
