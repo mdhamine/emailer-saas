@@ -126,8 +126,10 @@ async function searchSite(l: Launch): Promise<string | null> {
 
 // Groq (OpenAI-compatible API). Chat models tried in order; a 404 moves to the next one.
 // Set GROQ_MODEL in the environment to override the first choice without a code change.
-// groq/compound* models search the web server-side (the gpt-oss models can't, so they only guess from memory).
-const MODEL_CANDIDATES = ["groq/compound-mini", "groq/compound", "openai/gpt-oss-120b"];
+// gpt-oss models can search the web through Groq's built-in browser_search tool (enabled in the request
+// below). Without that tool they guess from memory, and sometimes try to call it anyway, which Groq
+// rejects with "Tool choice is none, but model called a tool". (groq/compound* gave 404 on this account.)
+const MODEL_CANDIDATES = ["openai/gpt-oss-120b", "openai/gpt-oss-20b"];
 
 async function groq(prompt: string): Promise<{ text: string; model: string }> {
   const candidates = [...new Set([process.env.GROQ_MODEL, ...MODEL_CANDIDATES].filter(Boolean) as string[])];
@@ -145,8 +147,11 @@ async function groq(prompt: string): Promise<{ text: string; model: string }> {
           model,
           messages: [{ role: "user", content: prompt }],
           temperature: 0,
+          ...(model.startsWith("openai/gpt-oss")
+            ? { tools: [{ type: "browser_search" }], tool_choice: "required" }
+            : {}),
         }),
-        signal: AbortSignal.timeout(45_000),
+        signal: AbortSignal.timeout(60_000),
       });
       if (res.status === 429) {
         // Rate limited: wait as long as Groq says (Retry-After), then retry. Limits are per model,
@@ -177,7 +182,7 @@ async function groq(prompt: string): Promise<{ text: string; model: string }> {
 // All Groq calls go through ONE queue with a gap between them, no matter how many launches are
 // processed in parallel. This is what stops the "sent too fast" 429s.
 const GROQ_GAP_MS = Number(process.env.GROQ_GAP_MS ?? 4000);
-const GROQ_MAX_CALLS = Number(process.env.GROQ_MAX_CALLS ?? 12); // per run, keeps the run inside maxDuration
+const GROQ_MAX_CALLS = Number(process.env.GROQ_MAX_CALLS ?? 8); // per run: each search lookup takes ~10-20s and they run one at a time
 let groqChain: Promise<unknown> = Promise.resolve();
 let lastGroqAt = 0;
 let groqCalls = 0;
