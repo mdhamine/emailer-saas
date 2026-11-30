@@ -78,5 +78,11 @@ export async function fetchAllLaunches(start: string, end: string): Promise<Laun
 export function yesterdayWindowUTC(now = new Date()) {
   const end = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
   const start = new Date(end.getTime() - 24 * 60 * 60 * 1000);
-  return { start: start.toISOString(), end: end.toISOString() };
+  const s = start.toISOString();
+  const e = end.toISOString();
+  // extra aliases in case the existing cron.ts uses different field names
+  return { start: s, end: e, after: s, before: e, postedAfter: s, postedBefore: e };
 }
+
+/** Name used by the existing api/cron.ts. */
+export const dayWindow = yesterdayWindowUTC;
