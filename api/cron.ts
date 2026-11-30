@@ -1,7 +1,7 @@
 import { fetchLaunches, dayWindow, type Launch } from "../lib/producthunt";
 
 import { findContact, takeFinderNotes } from "../lib/finder";
-import { findSite, takeSiteNotes } from "../lib/site";
+import { findSite, takeSiteNotes, LookupIncomplete } from "../lib/site";
 import { writePitch } from "../lib/pitch";
 import { sendPitch, sendReport, type Draft } from "../lib/mail";
 import { isBlocked, sleep } from "../lib/util";
@@ -60,6 +60,7 @@ async function prepare(l: Launch): Promise<{ draft?: Draft; skip?: string }> {
     if (pitch.fit_score < MIN_FIT) return { skip: "low_fit" };
     return { draft: { launch: l, to: email, source: contact.source, ...pitch } };
   } catch (e) {
+    if (e instanceof LookupIncomplete) return { skip: "lookup_incomplete" };
     return { skip: `error: ${(e as Error).message}` };
   }
 }
@@ -78,10 +79,10 @@ export async function GET(req: Request): Promise<Response> {
   try {
     const runStart = Date.now();
     const window = dayWindow(date);
-    const launches = await fetchLaunches(window, Number(process.env.LAUNCH_COUNT ?? 20));
+    const launches = await fetchLaunches(window, Number(process.env.LAUNCH_COUNT ?? 40));
     const results = await pool(
       launches,
-      2, // low concurrency keeps free-tier API limits happy
+      Number(process.env.PREPARE_CONCURRENCY ?? 2), // keep low while using Groq (rate limits); raise if you use BRAVE_API_KEY
       (l): Promise<Prep> =>
         Date.now() - runStart > PREPARE_BUDGET_MS
           ? Promise.resolve<Prep>({ skip: "time_budget" })
