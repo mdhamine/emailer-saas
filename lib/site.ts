@@ -30,22 +30,36 @@ function why(name: string, step: string, extra: Record<string, unknown> = {}) {
   notes.push(`${name}: ${step} ${Object.keys(extra).length ? JSON.stringify(extra).slice(0, 220) : ""}`.trim());
 }
 
-// Confirm the URL loads and the page mentions the product. Used only for GUESSES (domain-name,
-// search, Groq), never for Product Hunt's own redirect.
-async function looksRight(url: string, name: string): Promise<boolean> {
+function nameKey(name: string): string {
+  return name.toLowerCase().replace(/\.[a-z]{2,}$/, "").split(/\s+/)[0].replace(/[^a-z0-9]/g, "");
+}
+
+// "mismatch" only when we are fairly sure the URL is WRONG (domain doesn't exist, 404, or the page
+// loads fine but never mentions the product). Blocked / timeout / 403 means "can't tell", so we accept:
+// many real startup sites refuse Vercel's IPs, and the old strict check rejected them as no_site.
+async function verify(url: string, name: string): Promise<"ok" | "blocked" | "mismatch"> {
+  const key = nameKey(name);
   try {
+    if (key.length >= 3 && new URL(url).hostname.toLowerCase().includes(key)) return "ok";
     const r = await fetch(url, {
       redirect: "follow",
       signal: AbortSignal.timeout(8000),
       headers: { "User-Agent": UA, Accept: "text/html" },
     });
-    if (!r.ok) return false;
+    if (r.status === 404 || r.status === 410) return "mismatch";
+    if (!r.ok) return "blocked";
     const html = (await r.text()).slice(0, 300_000).toLowerCase();
-    const key = name.toLowerCase().replace(/\.[a-z]{2,}$/, "").split(/\s+/)[0];
-    return key.length < 3 || html.includes(key);
-  } catch {
-    return false;
+    return key.length < 3 || html.includes(key) ? "ok" : "mismatch";
+  } catch (e) {
+    const code = (e as any)?.cause?.code;
+    return code === "ENOTFOUND" ? "mismatch" : "blocked";
   }
+}
+
+async function looksRight(url: string, name: string): Promise<boolean> {
+  const v = await verify(url, name);
+  if (v === "mismatch") why(name, "rejected_by_verify", { url });
+  return v !== "mismatch";
 }
 
 // Follow Product Hunt's producthunt.com/r/... redirect by hand to reach the startup's real site.
@@ -111,7 +125,8 @@ async function searchSite(l: Launch): Promise<string | null> {
 
 // Groq (OpenAI-compatible API). Chat models tried in order; a 404 moves to the next one.
 // Set GROQ_MODEL in the environment to override the first choice without a code change.
-const MODEL_CANDIDATES = ["openai/gpt-oss-120b", "openai/gpt-oss-20b"];
+// groq/compound* models search the web server-side (the gpt-oss models can't, so they only guess from memory).
+const MODEL_CANDIDATES = ["groq/compound-mini", "groq/compound", "openai/gpt-oss-120b"];
 
 async function groq(prompt: string): Promise<string> {
   const candidates = [...new Set([process.env.GROQ_MODEL, ...MODEL_CANDIDATES].filter(Boolean) as string[])];
@@ -150,14 +165,14 @@ async function groq(prompt: string): Promise<string> {
 
 async function guessWithGroq(l: Launch): Promise<string | null> {
   why(l.name, "groq_attempt", { keySet: !!process.env.GROQ_API_KEY });
-  const prompt = `What is the official website (homepage) of this startup, which launched on Product Hunt?
+  const prompt = `Search the web and find the official website (homepage) of this startup, which launched on Product Hunt recently.
 
 Name: ${l.name}
 Tagline: ${l.tagline}
 Description: ${l.description ?? "(none)"}
 
 The answer must be the product's own homepage, not Product Hunt, social media, app stores, GitHub, or news articles.
-If you are not confident, answer null. Do not invent a URL.
+If you cannot find it, answer null. Do not invent a URL.
 
 Respond with ONLY this JSON and nothing else: {"url": "https://..." }  or  {"url": null}`;
 
@@ -168,16 +183,24 @@ Respond with ONLY this JSON and nothing else: {"url": "https://..." }  or  {"url
     why(l.name, "groq_failed", { error: (e as Error).message });
     return null;
   }
+  why(l.name, "groq_answer", { text: text.replace(/\s+/g, " ").slice(0, 200) });
   const m = text.match(/\{[\s\S]*?\}/);
-  if (!m) return null;
+  if (!m) {
+    why(l.name, "groq_no_json");
+    return null;
+  }
 
   let url: string | null = null;
   try {
     url = JSON.parse(m[0]).url;
   } catch {
+    why(l.name, "groq_bad_json");
     return null;
   }
-  if (!url || !/^https?:\/\//i.test(url) || isBadHost(url)) return null;
+  if (!url || !/^https?:\/\//i.test(url) || isBadHost(url)) {
+    why(l.name, "groq_unusable_url", { url });
+    return null;
+  }
 
   const origin = new URL(url).origin;
   return (await looksRight(origin, l.name)) ? origin : null;
