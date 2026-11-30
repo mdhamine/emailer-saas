@@ -56,7 +56,7 @@ async function verify(url: string, name: string, strict = true): Promise<"ok" | 
     if (r.status === 404 || r.status === 410) return "mismatch";
     if (!r.ok) return "blocked";
     const html = (await r.text()).slice(0, 300_000).toLowerCase();
-    // strict=false (URLs that came from a web search): never reject just because the page text lacks the name
+    // strict=false (URLs that came from an LLM answer): never reject just because the page text lacks the name
     return key.length < 3 || html.includes(key) || !strict ? "ok" : "mismatch";
   } catch (e) {
     const code = (e as any)?.cause?.code;
@@ -114,32 +114,6 @@ function siteRoot(raw: string): string {
     if (seg) return `${u.origin}/${seg}`;
   }
   return u.origin;
-}
-
-// Optional fallback: real web search (set BRAVE_API_KEY). Much better than asking an LLM to guess.
-async function searchSite(l: Launch): Promise<string | null> {
-  const key = process.env.BRAVE_API_KEY;
-  if (!key) return null;
-  try {
-    const q = encodeURIComponent(`${l.name} ${l.tagline}`);
-    const r = await fetch(`https://api.search.brave.com/res/v1/web/search?q=${q}&count=8`, {
-      headers: { "X-Subscription-Token": key, Accept: "application/json" },
-      signal: AbortSignal.timeout(8000),
-    });
-    if (!r.ok) {
-      why(l.name, "search_http_error", { status: r.status });
-      return null;
-    }
-    const data: any = await r.json();
-    for (const res of data.web?.results ?? []) {
-      if (!res?.url || isBadHost(res.url)) continue;
-      const origin = siteRoot(res.url);
-      if (await looksRight(origin, l.name, false)) return origin;
-    }
-  } catch (e) {
-    why(l.name, "search_error", { error: (e as Error).message });
-  }
-  return null;
 }
 
 // Free guess before any LLM call: most launches live at name.com / .io / .ai / ...
@@ -390,23 +364,19 @@ export async function findSite(l: Launch): Promise<string | null> {
   }
 
   // 2) Product Hunt's redirect. Use it right away if the page checks out; otherwise keep it
-  //    as a fallback and let search / guessing try first (same order as the original code).
+  //    as a fallback and let guessing try first.
   const resolved = await resolvePhRedirect(l.website, name);
   if (resolved && (await looksRight(resolved, name))) return resolved;
 
-  // 3) Real web search (only if BRAVE_API_KEY is set)
-  const searched = await searchSite(l);
-  if (searched) return searched;
-
-  // 4) Free domain guess (name.com, name.io, ...), verified against the page text. No LLM, no quota.
+  // 3) Free domain guess (name.com, name.io, ...), verified against the page text. No LLM, no quota.
   const domainGuess = await guessDomains(l);
   if (domainGuess) return domainGuess;
 
-  // 5) Last resort: LLM web search (capped, and switched off for the run after a 429)
+  // 4) Last resort: LLM web search (capped, and switched off for the run after a 429)
   const guessed = await guessWithGroq(l);
   if (guessed) return guessed;
 
-  // 6) Nothing verified anything better: use the unverified redirect target rather than lose the launch
+  // 5) Nothing verified anything better: use the unverified redirect target rather than lose the launch
   if (resolved) {
     why(name, "using_unverified_redirect", { resolved });
     return resolved;
