@@ -77,12 +77,6 @@ export async function GET(req: Request): Promise<Response> {
   const date = new URL(req.url).searchParams.get("date") ?? undefined;
 
   try {
-    // Without Redis every launch that reaches the dedupe step throws, so nothing could ever be sent.
-    // Fail immediately (and say so in the report) instead of spending a minute finding contacts first.
-    if (!process.env.REDIS_URL && process.env.ALLOW_NO_REDIS !== "true") {
-      throw new Error("REDIS_URL is not set. Add it in Vercel (e.g. Upstash Redis), or set ALLOW_NO_REDIS=true to run without cross-day dedupe.");
-    }
-
     const runStart = Date.now();
     const window = dayWindow(date);
     const launches = await fetchLaunches(window, Number(process.env.LAUNCH_COUNT ?? 100));
@@ -165,7 +159,7 @@ export async function GET(req: Request): Promise<Response> {
     lines.push(`Skipped: ${JSON.stringify(skips)}`);
     lines.push(`Elapsed: ${Math.round((Date.now() - runStart) / 1000)}s of 300s`);
     const on = (k: string) => (process.env[k] ? "set" : "MISSING");
-    lines.push(`Env: GROQ_API_KEY=${on("GROQ_API_KEY")}, REDIS_URL=${on("REDIS_URL")}, BRAVE_API_KEY=${on("BRAVE_API_KEY")}`);
+    lines.push(`Env: GROQ_API_KEY=${on("GROQ_API_KEY")}, BRAVE_API_KEY=${on("BRAVE_API_KEY")}`);
 
     if (sent.length) {
       lines.push("", "=== SENT ===");
