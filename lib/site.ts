@@ -221,7 +221,9 @@ function directLink(l: Launch): string | null {
 // rejects with "Tool choice is none, but model called a tool". (groq/compound* gave 404 on this account.)
 const MODEL_CANDIDATES = ["openai/gpt-oss-120b", "openai/gpt-oss-20b"];
 
-const GROQ_CALL_MS = Number(process.env.GROQ_CALL_MS ?? 45_000);
+// browser_search calls can take well over 40s, so the overall cap is 90s. Aborting earlier shows up in
+// Groq's dashboard as "499 Client Disconnected".
+const GROQ_CALL_MS = Number(process.env.GROQ_CALL_MS ?? 90_000);
 
 async function groq(prompt: string): Promise<{ text: string; model: string }> {
   const candidates = [...new Set([process.env.GROQ_MODEL, ...MODEL_CANDIDATES].filter(Boolean) as string[])];
@@ -244,7 +246,8 @@ async function groq(prompt: string): Promise<{ text: string; model: string }> {
           ? { tools: [{ type: "browser_search" }], tool_choice: "required" }
           : {}),
       }),
-      signal: AbortSignal.timeout(Math.min(40_000, deadline - Date.now())),
+      // Only the overall call deadline applies (no separate 40s cap), so we don't hang up while Groq is still searching.
+      signal: AbortSignal.timeout(Math.max(1000, deadline - Date.now())),
     });
     if (res.status === 429) {
       // Rate limited: do NOT retry. Each browser_search call can use ~37k tokens, so retrying only burns
@@ -271,9 +274,9 @@ async function groq(prompt: string): Promise<{ text: string; model: string }> {
 // processed in parallel. This is what stops the "sent too fast" 429s.
 const GROQ_GAP_MS = Number(process.env.GROQ_GAP_MS ?? 4000);
 const GROQ_MAX_CALLS = Number(process.env.GROQ_MAX_CALLS ?? 4);
-// Search lookups run one at a time (~10-20s each). Stop starting new ones after this many ms so the run
-// still has time to find emails and send inside Vercel's 300s limit.
-const GROQ_BUDGET_MS = Number(process.env.GROQ_BUDGET_MS ?? 110_000);
+// Search lookups run one at a time (up to ~90s each). Stop starting new ones after this many ms so the run
+// still has time to find emails and send inside Vercel's 300s limit (last call starts by 100s, ends by ~190s).
+const GROQ_BUDGET_MS = Number(process.env.GROQ_BUDGET_MS ?? 100_000);
 let groqRunStart = 0;
 let groqChain: Promise<unknown> = Promise.resolve();
 let lastGroqAt = 0;
