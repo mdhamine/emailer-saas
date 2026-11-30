@@ -12,11 +12,16 @@ export type Launch = {
 };
 
 const QUERY = `
-query($after: DateTime!, $before: DateTime!, $first: Int!) {
-  posts(postedAfter: $after, postedBefore: $before, order: VOTES, first: $first) {
+query($after: DateTime!, $before: DateTime!, $first: Int!, $cursor: String) {
+  posts(postedAfter: $after, postedBefore: $before, order: VOTES, first: $first, after: $cursor) {
+    pageInfo { endCursor hasNextPage }
     edges { node { id name tagline description website url votesCount productLinks { type url } } }
   }
 }`;
+
+// Product Hunt returns at most ~20 posts per request, so more launches need paging with a cursor.
+const PAGE_SIZE = 20;
+const MAX_PAGES = 15;
 
 // Stateless de-duplication: each run covers exactly ONE full UTC day
 // (yesterday 00:00Z -> today 00:00Z), so consecutive daily runs never overlap
@@ -30,14 +35,18 @@ export function dayWindow(dateStr?: string): { after: string; before: string } {
   return { after: after.toISOString(), before: before.toISOString() };
 }
 
-export async function fetchLaunches(window: { after: string; before: string }, first = 40): Promise<Launch[]> {
+async function fetchPage(
+  window: { after: string; before: string },
+  first: number,
+  cursor: string | null,
+): Promise<{ launches: Launch[]; endCursor: string | null; hasNextPage: boolean }> {
   const res = await fetch("https://api.producthunt.com/v2/api/graphql", {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
       Authorization: `Bearer ${env("PH_TOKEN").trim()}`,
     },
-    body: JSON.stringify({ query: QUERY, variables: { ...window, first } }),
+    body: JSON.stringify({ query: QUERY, variables: { ...window, first, cursor } }),
   });
 
   const raw = await res.text();
@@ -52,19 +61,46 @@ export async function fetchLaunches(window: { after: string; before: string }, f
     throw new Error(`Product Hunt API: ${JSON.stringify(json.errors)}`);
   }
 
-  const launches: Launch[] = json.data.posts.edges.map((e: any) => {
+  const posts = json.data.posts;
+  const launches: Launch[] = posts.edges.map((e: any) => {
     const l = e.node as Launch;
     // Prefer a direct WEBSITE link (not a producthunt.com redirect) if the API provides one
     const direct = (l.productLinks ?? []).find((p) => p.type === "WEBSITE" && !/producthunt\.com/i.test(p.url));
     return direct ? { ...l, website: direct.url } : l;
   });
+  return {
+    launches,
+    endCursor: posts.pageInfo?.endCursor ?? null,
+    hasNextPage: !!posts.pageInfo?.hasNextPage,
+  };
+}
+
+// `total` = how many launches you want in all (highest-voted first). Fetched page by page.
+export async function fetchLaunches(window: { after: string; before: string }, total = 40): Promise<Launch[]> {
+  const all: Launch[] = [];
+  const seen = new Set<string>();
+  let cursor: string | null = null;
+
+  for (let page = 0; page < MAX_PAGES && all.length < total; page++) {
+    const { launches, endCursor, hasNextPage } = await fetchPage(window, Math.min(PAGE_SIZE, total - all.length), cursor);
+    for (const l of launches) {
+      if (!seen.has(l.id)) {
+        seen.add(l.id);
+        all.push(l);
+      }
+    }
+    if (!hasNextPage || !endCursor || launches.length === 0) break;
+    cursor = endCursor;
+  }
+
   console.log(
     JSON.stringify({
       event: "ph_fetch",
       window,
-      count: launches.length,
-      sample: launches.slice(0, 3).map((l) => ({ name: l.name, website: l.website })),
+      wanted: total,
+      count: all.length,
+      sample: all.slice(0, 3).map((l) => ({ name: l.name, website: l.website })),
     }),
   );
-  return launches;
+  return all;
 }
