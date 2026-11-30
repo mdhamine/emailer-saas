@@ -144,12 +144,16 @@ async function searchSite(l: Launch): Promise<string | null> {
 // rejects with "Tool choice is none, but model called a tool". (groq/compound* gave 404 on this account.)
 const MODEL_CANDIDATES = ["openai/gpt-oss-120b", "openai/gpt-oss-20b"];
 
+const GROQ_CALL_MS = Number(process.env.GROQ_CALL_MS ?? 45_000);
+
 async function groq(prompt: string): Promise<{ text: string; model: string }> {
   const candidates = [...new Set([process.env.GROQ_MODEL, ...MODEL_CANDIDATES].filter(Boolean) as string[])];
   let lastError = "no model tried";
+  const deadline = Date.now() + GROQ_CALL_MS; // hard cap for this whole call, retries and model fallbacks included
 
   for (const model of candidates) {
     for (let attempt = 0; attempt < 4; attempt++) {
+      if (deadline - Date.now() < 5000) throw new Error(`Groq call deadline reached. Last: ${lastError.slice(0, 160)}`);
       const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
         method: "POST",
         headers: {
@@ -164,7 +168,7 @@ async function groq(prompt: string): Promise<{ text: string; model: string }> {
             ? { tools: [{ type: "browser_search" }], tool_choice: "required" }
             : {}),
         }),
-        signal: AbortSignal.timeout(60_000),
+        signal: AbortSignal.timeout(Math.min(40_000, deadline - Date.now())),
       });
       if (res.status === 429) {
         // Rate limited: wait as long as Groq says (Retry-After), then retry. Limits are per model,
@@ -172,7 +176,7 @@ async function groq(prompt: string): Promise<{ text: string; model: string }> {
         lastError = `Groq 429 for model ${model}: ${(await res.text()).slice(0, 160)}`;
         if (attempt < 3) {
           const ra = Number(res.headers.get("retry-after"));
-          await sleep(Math.min((ra > 0 ? ra * 1000 : 8000) + 500, 30_000));
+          await sleep(Math.min((ra > 0 ? ra * 1000 : 8000) + 500, 15_000));
           continue;
         }
         why("groq", "model_rate_limited", { model });
@@ -198,7 +202,7 @@ const GROQ_GAP_MS = Number(process.env.GROQ_GAP_MS ?? 4000);
 const GROQ_MAX_CALLS = Number(process.env.GROQ_MAX_CALLS ?? 20);
 // Search lookups run one at a time (~10-20s each). Stop starting new ones after this many ms so the run
 // still has time to find emails and send inside Vercel's 300s limit.
-const GROQ_BUDGET_MS = Number(process.env.GROQ_BUDGET_MS ?? 140_000);
+const GROQ_BUDGET_MS = Number(process.env.GROQ_BUDGET_MS ?? 110_000);
 let groqRunStart = 0;
 let groqChain: Promise<unknown> = Promise.resolve();
 let lastGroqAt = 0;
