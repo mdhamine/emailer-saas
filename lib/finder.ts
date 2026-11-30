@@ -2,7 +2,29 @@ import { getDomain } from "tldts";
 
 // Most emails live on these, so they are fetched first. The rest only run if nothing on-domain turned up.
 const PRIMARY = ["/contact", "/contact-us", "/about"];
-const SECONDARY = ["/about-us", "/team", "/company", "/support", "/privacy", "/terms"];
+const SECONDARY = [
+  "/about-us", "/team", "/company", "/support", "/help", "/press",
+  "/privacy", "/privacy-policy", "/terms", "/terms-of-service", "/legal", "/imprint", "/impressum",
+];
+
+// Links on the homepage that probably lead to a page with an email address.
+const LINK_HINT = /contact|about|support|help|team|press|legal|imprint|impressum|privacy|terms|company/i;
+const SKIP_EXT = /\.(png|jpe?g|gif|svg|webp|pdf|css|js|zip|mp4)$/i;
+
+function discoverLinks(html: string, origin: string): string[] {
+  const out: string[] = [];
+  for (const m of html.matchAll(/<a\s[^>]*href=["']([^"'#]+)["']/gi)) {
+    try {
+      const u = new URL(m[1], origin);
+      if (u.origin !== origin || SKIP_EXT.test(u.pathname) || !LINK_HINT.test(u.pathname)) continue;
+      const p = u.pathname.replace(/\/+$/, "") || "/";
+      if (p !== "/" && !out.includes(p)) out.push(p);
+    } catch {
+      /* ignore bad hrefs (mailto:, tel:, javascript:) */
+    }
+  }
+  return out;
+}
 const UA =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 const HEADERS = {
@@ -160,18 +182,23 @@ export async function findContact(website: string): Promise<Contact | null> {
   extract(home.html, found, "/");
 
   // Fetch the most likely pages first; only fall back to the rest when no on-domain address was found.
+  const tried = new Set<string>();
   const collect = async (paths: string[]) => {
-    const res = await Promise.all(paths.map((p) => get(origin + p)));
+    const todo = paths.filter((p) => !tried.has(p));
+    todo.forEach((p) => tried.add(p));
+    const res = await Promise.all(todo.map((p) => get(origin + p)));
     res.forEach((o, i) => {
       if (!o) return;
       pageCount++;
-      extract(o.html, found, paths[i]);
+      extract(o.html, found, todo[i]);
     });
   };
   const hasOnDomain = () => [...found.keys()].some((e) => rootDomain(e.split("@")[1]) === siteRoot);
 
-  await collect(PRIMARY);
-  if (!hasOnDomain()) await collect(SECONDARY);
+  // Homepage links (contact/about/support/...) are checked first: they point at pages that really exist.
+  const linked = discoverLinks(home.html, origin);
+  await collect([...PRIMARY, ...linked.slice(0, 4)]);
+  if (!hasOnDomain()) await collect([...linked.slice(4, 8), ...SECONDARY]);
 
   if (found.size === 0) {
     log(site, `no email found on ${pageCount} page(s)`);
