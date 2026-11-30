@@ -146,34 +146,98 @@ async function searchSite(l: Launch): Promise<string | null> {
 // All TLDs are checked in parallel. A candidate only counts if the page actually mentions the product
 // name AND at least one word from its tagline, so parked or unrelated domains don't pass.
 const GUESS_TLDS = ["com", "io", "ai", "app", "co", "dev", "so", "xyz"];
+const PREFIX_TLDS = ["com", "io", "app"];
+const PREFIXES = ["get", "try", "use"];
+
+// Words that are rarely part of the domain: "Munito AI" -> munito.ai, "Yalqen Browser" -> yalqen.com
+const GENERIC_WORDS = new Set([
+  "ai", "app", "apps", "browser", "desktop", "mobile", "labs", "lab", "hq", "pro", "cli", "studio",
+  "agent", "agents", "sdk", "api", "os", "ios", "for", "by", "the", "inc", "io",
+]);
+
+// Domain-looking variants of a launch name, best first (max 3).
+function nameBases(name: string): string[] {
+  const head = name
+    .toLowerCase()
+    .replace(/\([^)]*\)/g, " ")
+    .split(/\s+(?:for|by|from|with|on|-|–|—)\s+|[:|]/)[0];
+  const words = head
+    .replace(/\.[a-z]{2,}$/, "")
+    .split(/\s+/)
+    .map((w) => w.replace(/[^a-z0-9]/g, ""))
+    .filter((w) => w && !/^v?\d+$/.test(w)); // drop version tokens like "3" or "v2"
+  const core = words.filter((w) => !GENERIC_WORDS.has(w));
+  const out = new Set<string>();
+  if (core.length) out.add(core.join(""));
+  if (core[0]) out.add(core[0]);
+  if (words.length) out.add(words.join(""));
+  return [...out].filter((b) => b.length >= 3).slice(0, 3);
+}
+
+const PARKED = /(domain (is )?for sale|buy this domain|this domain (is|may be) for sale|parked (free|domain)|hugedomains|afternic|sedo\.com|dan\.com\/buy|godaddy\.com\/forsale)/i;
+
+// Returns the URL if the page looks like the right product: it mentions the name AND at least one word from the
+// tagline/description, and it isn't a parked domain.
+async function probeGuess(url: string, nameLower: string, pool: string[]): Promise<string | null> {
+  try {
+    const r = await fetch(url, {
+      redirect: "follow",
+      signal: AbortSignal.timeout(5000),
+      headers: { "User-Agent": UA, Accept: "text/html" },
+    });
+    if (!r.ok) return null;
+    const html = (await r.text()).slice(0, 300_000).toLowerCase();
+    if (PARKED.test(html.slice(0, 20_000))) return null;
+    const key = nameKey(nameLower);
+    const mentionsName = html.includes(nameLower) || (key.length >= 3 && html.includes(key));
+    const mentionsTopic = !pool.length || pool.some((w) => html.includes(w));
+    return mentionsName && mentionsTopic ? url : null;
+  } catch {
+    return null;
+  }
+}
 
 async function guessDomains(l: Launch): Promise<string | null> {
-  const base = l.name.toLowerCase().replace(/\.[a-z]{2,}$/, "").replace(/[^a-z0-9]/g, "");
-  if (base.length < 3) return null;
+  const bases = nameBases(l.name);
+  if (!bases.length) return null;
   const nameLower = l.name.toLowerCase();
-  const words = l.tagline.toLowerCase().split(/\W+/).filter((w) => w.length >= 5);
-  const hits = await Promise.all(
-    GUESS_TLDS.map(async (t) => {
-      const url = `https://${base}.${t}`;
-      try {
-        const r = await fetch(url, {
-          redirect: "follow",
-          signal: AbortSignal.timeout(5000),
-          headers: { "User-Agent": UA, Accept: "text/html" },
-        });
-        if (!r.ok) return null;
-        const html = (await r.text()).slice(0, 300_000).toLowerCase();
-        const mentionsName = html.includes(nameLower);
-        const mentionsTagline = !words.length || words.some((w) => html.includes(w));
-        return mentionsName && mentionsTagline ? url : null;
-      } catch {
-        return null;
-      }
-    }),
-  );
-  const hit = hits.find(Boolean) ?? null; // TLD order above decides ties (.com first)
-  if (hit) why(l.name, "domain_guess_hit", { url: hit });
+  const pool = [
+    ...l.tagline.toLowerCase().split(/\W+/).filter((w) => w.length >= 5),
+    ...(l.description ?? "").toLowerCase().split(/\W+/).filter((w) => w.length >= 7).slice(0, 40),
+  ];
+
+  // Stage 1: each name variant on every TLD (8 requests at a time, in parallel)
+  for (const base of bases) {
+    const hits = await Promise.all(GUESS_TLDS.map((t) => probeGuess(`https://${base}.${t}`, nameLower, pool)));
+    const hit = hits.find(Boolean) ?? null; // TLD order above decides ties (.com first)
+    if (hit) {
+      why(l.name, "domain_guess_hit", { url: hit });
+      return hit;
+    }
+  }
+
+  // Stage 2: get/try/use prefixes on the best variant (geticonjar.com, usefoo.app, ...)
+  const base = bases[0];
+  const combos = PREFIXES.flatMap((p) => PREFIX_TLDS.map((t) => `https://${p}${base}.${t}`));
+  const hits = await Promise.all(combos.map((u) => probeGuess(u, nameLower, pool)));
+  const hit = hits.find(Boolean) ?? null;
+  if (hit) why(l.name, "domain_guess_hit", { url: hit, stage: "prefix" });
   return hit;
+}
+
+// The PH API's productLinks entry of type WEBSITE is the startup's real URL (no redirect to follow).
+function directLink(l: Launch): string | null {
+  for (const p of l.productLinks ?? []) {
+    if (!p?.url) continue;
+    if (p.type && !/website/i.test(p.type)) continue;
+    if (isBadHost(p.url)) continue;
+    try {
+      return siteRoot(p.url);
+    } catch {
+      /* ignore bad url */
+    }
+  }
+  return null;
 }
 
 // Groq (OpenAI-compatible API). Chat models tried in order; a 404 moves to the next one.
@@ -316,6 +380,13 @@ export async function findSite(l: Launch): Promise<string | null> {
   if (DOMAIN_NAME.test(name)) {
     const guess = `https://${name}`;
     if (await looksRight(guess, name)) return guess;
+  }
+
+  // 1b) Direct website link from the PH API (no redirect, so Cloudflare can't block it)
+  const direct = directLink(l);
+  if (direct) {
+    console.log(JSON.stringify({ event: "site", name, step: "direct_product_link", url: direct }));
+    return direct;
   }
 
   // 2) Product Hunt's redirect. Use it right away if the page checks out; otherwise keep it
