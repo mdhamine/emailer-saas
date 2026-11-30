@@ -1,6 +1,6 @@
 import { fetchLaunches, dayWindow, type Launch } from "../lib/producthunt";
 
-import { findContact } from "../lib/finder";
+import { findContact, takeFinderNotes } from "../lib/finder";
 import { findSite, takeSiteNotes } from "../lib/site";
 import { writePitch } from "../lib/pitch";
 import { sendPitch, sendReport, type Draft } from "../lib/mail";
@@ -142,6 +142,8 @@ export async function GET(req: Request): Promise<Response> {
     }
     const siteNotes = takeSiteNotes();
     if (siteNotes.length) lines.push("", "=== SITE LOOKUP NOTES ===", ...siteNotes.slice(0, 40));
+    const finderNotes = takeFinderNotes();
+    if (finderNotes.length) lines.push("", "=== EMAIL FINDER NOTES ===", ...finderNotes.slice(0, 40));
     lines.push("", "=== DEBUG ===", JSON.stringify({ window, details }, null, 2));
 
     try {
