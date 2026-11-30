@@ -59,8 +59,11 @@ async function fetchPage(after: string | null, start: string, end: string) {
   throw new Error("Product Hunt API: rate limited too many times");
 }
 
-/** Fetches ALL launches between start and end (ISO strings) by following the cursor. No cap on count. */
-export async function fetchAllLaunches(start: string, end: string): Promise<Launch[]> {
+/**
+ * Fetches launches between start and end (ISO strings) by following the cursor.
+ * Stops paging as soon as `max` launches have been collected (default: no cap).
+ */
+export async function fetchAllLaunches(start: string, end: string, max = Infinity): Promise<Launch[]> {
   const all: Launch[] = [];
   const seen = new Set<string>();
   let after: string | null = null;
@@ -73,6 +76,7 @@ export async function fetchAllLaunches(start: string, end: string): Promise<Laun
         all.push(n);
       }
     }
+    if (all.length >= max) break; // enough launches, don't fetch more pages
     if (!posts.pageInfo.hasNextPage || !posts.pageInfo.endCursor) break;
     after = posts.pageInfo.endCursor;
     await sleep(300); // be gentle with the complexity limit
@@ -128,6 +132,7 @@ export async function fetchLaunches(a?: any, b?: any, c?: any): Promise<Launch[]
     end = w.end;
   }
 
-  const all = await fetchAllLaunches(start, end);
-  return limit && limit > 0 ? all.slice(0, limit) : all;
+  const cap = limit && limit > 0 ? limit : Infinity;
+  const all = await fetchAllLaunches(start, end, cap);
+  return cap === Infinity ? all : all.slice(0, cap);
 }
