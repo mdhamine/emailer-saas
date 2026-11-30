@@ -16,7 +16,7 @@ export async function GET(req: Request): Promise<Response> {
   }
 
   const window = dayWindow(url.searchParams.get("date") ?? undefined);
-  const n = Math.min(Number(url.searchParams.get("n") ?? 40), 40);
+  const n = Math.min(Number(url.searchParams.get("n") ?? 40), 100);
   const check = url.searchParams.get("check") === "1";
   const probe = url.searchParams.get("probe") === "1";
   const sites = url.searchParams.get("sites") === "1";
