@@ -79,7 +79,6 @@ export async function GET(req: Request): Promise<Response> {
       count: launches.length,
       env: {
         GROQ_API_KEY: process.env.GROQ_API_KEY ? "set" : "MISSING",
-        BRAVE_API_KEY: process.env.BRAVE_API_KEY ? "set" : "MISSING",
         MONGODB_URL: process.env.MONGODB_URL ? "set" : "MISSING",
       },
       siteNotes: sites ? takeSiteNotes() : undefined,
