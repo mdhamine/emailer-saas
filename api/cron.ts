@@ -79,14 +79,22 @@ export async function GET(req: Request): Promise<Response> {
   try {
     const runStart = Date.now();
     const window = dayWindow(date);
-    const launches = await fetchLaunches(window, Number(process.env.LAUNCH_COUNT ?? 40));
+    const launches = await fetchLaunches(window, Number(process.env.LAUNCH_COUNT ?? 100));
+
+    // Launches are sorted by votes and we only send MAX_PER_RUN, so once enough drafts are ready
+    // there is no point preparing the rest. The +5 margin covers in-run duplicates and failed claims.
+    let ready = 0;
     const results = await pool(
       launches,
-      Number(process.env.PREPARE_CONCURRENCY ?? 2), // keep low while using Groq (rate limits); raise if you use BRAVE_API_KEY
-      (l): Promise<Prep> =>
-        Date.now() - runStart > PREPARE_BUDGET_MS
-          ? Promise.resolve<Prep>({ skip: "time_budget" })
-          : withDeadline<Prep>(prepare(l), PER_LAUNCH_MS, { skip: "launch_timeout" }),
+      Number(process.env.PREPARE_CONCURRENCY ?? 8),
+      (l): Promise<Prep> => {
+        if (ready >= MAX_PER_RUN + 5) return Promise.resolve<Prep>({ skip: "enough_drafts" });
+        if (Date.now() - runStart > PREPARE_BUDGET_MS) return Promise.resolve<Prep>({ skip: "time_budget" });
+        return withDeadline<Prep>(prepare(l), PER_LAUNCH_MS, { skip: "launch_timeout" }).then((r) => {
+          if (r.draft) ready++;
+          return r;
+        });
+      },
     );
 
     const skips: Record<string, number> = {};
