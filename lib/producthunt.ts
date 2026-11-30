@@ -9,18 +9,24 @@ export interface Launch {
   votesCount?: number;
   createdAt?: string;
   makers?: { name?: string; username?: string; twitterUsername?: string; websiteUrl?: string }[];
+  // Direct product links from the PH API. Product Hunt's /r/ redirect in `website` is blocked (403) from Vercel's IPs,
+  // so these are the best way to get the real site. May be absent if the API rejects the field.
+  productLinks?: { type?: string; url?: string }[];
 }
 
 const ENDPOINT = "https://api.producthunt.com/v2/api/graphql";
 const PAGE_SIZE = 20; // Product Hunt returns at most 20 per page
 const MAX_PAGES = 50; // safety stop (1000 launches); raise if you ever need more
 
-const QUERY = `
+// productLinks gives the startup's real URL. If PH's schema rejects the field, we drop it and carry on without it.
+let withLinks = true;
+const buildQuery = () => `
   query ($after: String, $start: DateTime, $end: DateTime) {
     posts(first: ${PAGE_SIZE}, after: $after, postedAfter: $start, postedBefore: $end, order: VOTES) {
       pageInfo { hasNextPage endCursor }
       nodes {
         id name tagline description slug website url votesCount createdAt
+        ${withLinks ? "productLinks { type url }" : ""}
         makers { name username twitterUsername websiteUrl }
       }
     }
@@ -38,7 +44,7 @@ async function fetchPage(after: string | null, start: string, end: string) {
         Accept: "application/json",
         Authorization: `Bearer ${process.env.PH_TOKEN}`,
       },
-      body: JSON.stringify({ query: QUERY, variables: { after, start, end } }),
+      body: JSON.stringify({ query: buildQuery(), variables: { after, start, end } }),
     });
 
     if (res.status === 429) {
@@ -47,10 +53,25 @@ async function fetchPage(after: string | null, start: string, end: string) {
       await sleep(retryAfter * 1000);
       continue;
     }
-    if (!res.ok) throw new Error(`Product Hunt API ${res.status}: ${await res.text()}`);
+    if (!res.ok) {
+      const t = await res.text();
+      if (withLinks && t.includes("productLinks")) {
+        console.warn("PH API rejected productLinks, retrying without it");
+        withLinks = false;
+        continue;
+      }
+      throw new Error(`Product Hunt API ${res.status}: ${t}`);
+    }
 
     const json: any = await res.json();
-    if (json.errors?.length) throw new Error(`Product Hunt GraphQL: ${JSON.stringify(json.errors)}`);
+    if (json.errors?.length) {
+      if (withLinks && JSON.stringify(json.errors).includes("productLinks")) {
+        console.warn("PH API rejected productLinks, retrying without it");
+        withLinks = false;
+        continue;
+      }
+      throw new Error(`Product Hunt GraphQL: ${JSON.stringify(json.errors)}`);
+    }
     return json.data.posts as {
       pageInfo: { hasNextPage: boolean; endCursor: string | null };
       nodes: Launch[];
@@ -96,8 +117,18 @@ export function yesterdayWindowUTC(now = new Date()) {
   return { start: s, end: e, after: s, before: e, postedAfter: s, postedBefore: e };
 }
 
-/** Name used by the existing api/cron.ts. */
-export const dayWindow = yesterdayWindowUTC;
+/**
+ * Name used by the existing api/cron.ts and api/launches.ts.
+ * No argument -> yesterday's window. "YYYY-MM-DD" -> that exact UTC day (00:00Z to the next 00:00Z).
+ */
+export function dayWindow(date?: string) {
+  if (!date) return yesterdayWindowUTC();
+  const start = new Date(`${date}T00:00:00.000Z`);
+  if (Number.isNaN(start.getTime())) throw new Error(`Bad date "${date}", expected YYYY-MM-DD`);
+  const s = start.toISOString();
+  const e = new Date(start.getTime() + 24 * 60 * 60 * 1000).toISOString();
+  return { start: s, end: e, after: s, before: e, postedAfter: s, postedBefore: e };
+}
 
 const toIso = (v: unknown): string | undefined =>
   v instanceof Date ? v.toISOString() : typeof v === "string" ? v : undefined;
