@@ -1,106 +1,82 @@
-import { env } from "./util";
-
-export type Launch = {
+export interface Launch {
   id: string;
   name: string;
   tagline: string;
-  description: string | null;
   website: string;
   url: string;
-  votesCount: number;
-  productLinks?: { type: string; url: string }[];
-};
+}
+
+const ENDPOINT = "https://api.producthunt.com/v2/api/graphql";
+const PAGE_SIZE = 20; // Product Hunt returns at most 20 per page
+const MAX_PAGES = 50; // safety stop (1000 launches); raise if you ever need more
 
 const QUERY = `
-query($after: DateTime!, $before: DateTime!, $first: Int!, $cursor: String) {
-  posts(postedAfter: $after, postedBefore: $before, order: VOTES, first: $first, after: $cursor) {
-    pageInfo { endCursor hasNextPage }
-    edges { node { id name tagline description website url votesCount productLinks { type url } } }
+  query ($after: String, $start: DateTime, $end: DateTime) {
+    posts(first: ${PAGE_SIZE}, after: $after, postedAfter: $start, postedBefore: $end, order: VOTES) {
+      pageInfo { hasNextPage endCursor }
+      nodes { id name tagline website url }
+    }
   }
-}`;
+`;
 
-// Product Hunt returns at most ~20 posts per request, so more launches need paging with a cursor.
-const PAGE_SIZE = 20;
-const MAX_PAGES = 15;
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-// Stateless de-duplication: each run covers exactly ONE full UTC day
-// (yesterday 00:00Z -> today 00:00Z), so consecutive daily runs never overlap
-// or leave gaps, even if Vercel fires the cron a few minutes late.
-export function dayWindow(dateStr?: string): { after: string; before: string } {
-  const start = dateStr
-    ? new Date(`${dateStr}T00:00:00Z`)
-    : new Date(new Date().toISOString().slice(0, 10) + "T00:00:00Z");
-  const after = dateStr ? start : new Date(start.getTime() - 86_400_000);
-  const before = dateStr ? new Date(start.getTime() + 86_400_000) : start;
-  return { after: after.toISOString(), before: before.toISOString() };
+async function fetchPage(after: string | null, start: string, end: string) {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const res = await fetch(ENDPOINT, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+        Authorization: `Bearer ${process.env.PH_TOKEN}`,
+      },
+      body: JSON.stringify({ query: QUERY, variables: { after, start, end } }),
+    });
+
+    if (res.status === 429) {
+      const retryAfter = Number(res.headers.get("retry-after")) || 5 * (attempt + 1);
+      console.warn(`PH rate limited, waiting ${retryAfter}s`);
+      await sleep(retryAfter * 1000);
+      continue;
+    }
+    if (!res.ok) throw new Error(`Product Hunt API ${res.status}: ${await res.text()}`);
+
+    const json: any = await res.json();
+    if (json.errors?.length) throw new Error(`Product Hunt GraphQL: ${JSON.stringify(json.errors)}`);
+    return json.data.posts as {
+      pageInfo: { hasNextPage: boolean; endCursor: string | null };
+      nodes: Launch[];
+    };
+  }
+  throw new Error("Product Hunt API: rate limited too many times");
 }
 
-async function fetchPage(
-  window: { after: string; before: string },
-  first: number,
-  cursor: string | null,
-): Promise<{ launches: Launch[]; endCursor: string | null; hasNextPage: boolean }> {
-  const res = await fetch("https://api.producthunt.com/v2/api/graphql", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${env("PH_TOKEN").trim()}`,
-    },
-    body: JSON.stringify({ query: QUERY, variables: { ...window, first, cursor } }),
-  });
-
-  const raw = await res.text();
-  if (!res.ok) {
-    console.log(JSON.stringify({ event: "ph_fetch", status: res.status, body: raw.slice(0, 300) }));
-    throw new Error(`Product Hunt API ${res.status}: ${raw.slice(0, 300)}`);
-  }
-
-  const json: any = JSON.parse(raw);
-  if (json.errors) {
-    console.log(JSON.stringify({ event: "ph_fetch", errors: json.errors }));
-    throw new Error(`Product Hunt API: ${JSON.stringify(json.errors)}`);
-  }
-
-  const posts = json.data.posts;
-  const launches: Launch[] = posts.edges.map((e: any) => {
-    const l = e.node as Launch;
-    // Prefer a direct WEBSITE link (not a producthunt.com redirect) if the API provides one
-    const direct = (l.productLinks ?? []).find((p) => p.type === "WEBSITE" && !/producthunt\.com/i.test(p.url));
-    return direct ? { ...l, website: direct.url } : l;
-  });
-  return {
-    launches,
-    endCursor: posts.pageInfo?.endCursor ?? null,
-    hasNextPage: !!posts.pageInfo?.hasNextPage,
-  };
-}
-
-// `total` = how many launches you want in all (highest-voted first). Fetched page by page.
-export async function fetchLaunches(window: { after: string; before: string }, total = 40): Promise<Launch[]> {
+/** Fetches ALL launches between start and end (ISO strings) by following the cursor. No cap on count. */
+export async function fetchAllLaunches(start: string, end: string): Promise<Launch[]> {
   const all: Launch[] = [];
   const seen = new Set<string>();
-  let cursor: string | null = null;
+  let after: string | null = null;
 
-  for (let page = 0; page < MAX_PAGES && all.length < total; page++) {
-    const { launches, endCursor, hasNextPage } = await fetchPage(window, Math.min(PAGE_SIZE, total - all.length), cursor);
-    for (const l of launches) {
-      if (!seen.has(l.id)) {
-        seen.add(l.id);
-        all.push(l);
+  for (let page = 0; page < MAX_PAGES; page++) {
+    const posts = await fetchPage(after, start, end);
+    for (const n of posts.nodes) {
+      if (!seen.has(n.id)) {
+        seen.add(n.id);
+        all.push(n);
       }
     }
-    if (!hasNextPage || !endCursor || launches.length === 0) break;
-    cursor = endCursor;
+    if (!posts.pageInfo.hasNextPage || !posts.pageInfo.endCursor) break;
+    after = posts.pageInfo.endCursor;
+    await sleep(300); // be gentle with the complexity limit
   }
 
-  console.log(
-    JSON.stringify({
-      event: "ph_fetch",
-      window,
-      wanted: total,
-      count: all.length,
-      sample: all.slice(0, 3).map((l) => ({ name: l.name, website: l.website })),
-    }),
-  );
+  console.log(`Fetched ${all.length} launches for ${start} -> ${end}`);
   return all;
+}
+
+/** Yesterday 00:00Z to today 00:00Z, matching the README's stateless window. */
+export function yesterdayWindowUTC(now = new Date()) {
+  const end = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+  const start = new Date(end.getTime() - 24 * 60 * 60 * 1000);
+  return { start: start.toISOString(), end: end.toISOString() };
 }
