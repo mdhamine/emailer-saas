@@ -21,8 +21,14 @@ const THIRD_PARTY =
 
 export type Contact = { email: string; source: string; text: string };
 
+const finderNotes: string[] = [];
+export function takeFinderNotes(): string[] {
+  return finderNotes.splice(0, finderNotes.length);
+}
+
 function log(website: string, reason: string) {
   console.log(JSON.stringify({ event: "finder", website, reason }));
+  finderNotes.push(`${website}: ${reason}`.slice(0, 240));
 }
 
 function stripTracking(u: string): string {
