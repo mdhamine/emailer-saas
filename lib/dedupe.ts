@@ -14,10 +14,29 @@ const PREVIOUSLY_EMAILED = new Set([
   "roadcube.com",
   "stacktrace.ai",
   "overads.io",
+  "postmount.app",
+  "nextcloud.com",
+  "bublr.ai",
+  "contentin.io",
+  "aide.app",
+  "munito.ai",
+  "glm54.com",
+  "geticonjar.com",
+  "skillland.io",
+  "nashra.ai",
+  "voicecursor.ai",
+  "yalqen.com",
+]);
+
+// Free-mail addresses already emailed (matched by exact address, never by domain).
+const PREVIOUSLY_EMAILED_ADDRS = new Set([
+  "skarpovdeveloper@gmail.com",
 ]);
 
 function isHardcoded(email: string): boolean {
-  const domain = getDomain(email.trim().toLowerCase().split("@").pop() ?? "");
+  const e = email.trim().toLowerCase();
+  if (PREVIOUSLY_EMAILED_ADDRS.has(e)) return true;
+  const domain = getDomain(e.split("@").pop() ?? "");
   return !!domain && PREVIOUSLY_EMAILED.has(domain);
 }
 
