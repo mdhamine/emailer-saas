@@ -23,6 +23,7 @@ function isBadHost(u: string): boolean {
 // One log line per failure so Vercel logs say exactly why a launch ended up as no_site.
 const notes: string[] = [];
 export function takeSiteNotes(): string[] {
+  groqCalls = 0; // called once at the end of every run, so the per-run Groq cap starts fresh
   return notes.splice(0, notes.length);
 }
 function why(name: string, step: string, extra: Record<string, unknown> = {}) {
@@ -128,12 +129,12 @@ async function searchSite(l: Launch): Promise<string | null> {
 // groq/compound* models search the web server-side (the gpt-oss models can't, so they only guess from memory).
 const MODEL_CANDIDATES = ["groq/compound-mini", "groq/compound", "openai/gpt-oss-120b"];
 
-async function groq(prompt: string): Promise<string> {
+async function groq(prompt: string): Promise<{ text: string; model: string }> {
   const candidates = [...new Set([process.env.GROQ_MODEL, ...MODEL_CANDIDATES].filter(Boolean) as string[])];
   let lastError = "no model tried";
 
   for (const model of candidates) {
-    for (let attempt = 0; attempt < 3; attempt++) {
+    for (let attempt = 0; attempt < 4; attempt++) {
       const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
         method: "POST",
         headers: {
@@ -147,23 +148,60 @@ async function groq(prompt: string): Promise<string> {
         }),
         signal: AbortSignal.timeout(45_000),
       });
-      if (res.status === 429 && attempt < 2) {
-        await sleep(8000);
-        continue;
+      if (res.status === 429) {
+        // Rate limited: wait as long as Groq says (Retry-After), then retry. Limits are per model,
+        // so if this model stays limited we fall through to the next candidate.
+        lastError = `Groq 429 for model ${model}: ${(await res.text()).slice(0, 160)}`;
+        if (attempt < 3) {
+          const ra = Number(res.headers.get("retry-after"));
+          await sleep(Math.min((ra > 0 ? ra * 1000 : 8000) + 500, 30_000));
+          continue;
+        }
+        why("groq", "model_rate_limited", { model });
+        break;
       }
-      if (res.status === 404) {
-        lastError = `Groq 404 for model ${model}: ${(await res.text()).slice(0, 200)}`;
-        break; // try next candidate model
+      if (res.status === 400 || res.status === 403 || res.status === 404) {
+        // model unknown / not enabled for this org / rejected: try the next candidate, but say so
+        lastError = `Groq ${res.status} for model ${model}: ${(await res.text()).slice(0, 200)}`;
+        why("groq", "model_skipped", { model, status: res.status, detail: lastError.slice(0, 160) });
+        break;
       }
       if (!res.ok) throw new Error(`Groq ${res.status} (${model}): ${(await res.text()).slice(0, 200)}`);
       const data: any = await res.json();
-      return data.choices?.[0]?.message?.content ?? "";
+      return { text: data.choices?.[0]?.message?.content ?? "", model };
     }
   }
   throw new Error(`${lastError}. Tried: ${candidates.join(", ")}`);
 }
 
+// All Groq calls go through ONE queue with a gap between them, no matter how many launches are
+// processed in parallel. This is what stops the "sent too fast" 429s.
+const GROQ_GAP_MS = Number(process.env.GROQ_GAP_MS ?? 4000);
+const GROQ_MAX_CALLS = Number(process.env.GROQ_MAX_CALLS ?? 12); // per run, keeps the run inside maxDuration
+let groqChain: Promise<unknown> = Promise.resolve();
+let lastGroqAt = 0;
+let groqCalls = 0;
+
+function groqQueued(prompt: string): Promise<{ text: string; model: string }> {
+  const run = groqChain.then(async () => {
+    const wait = lastGroqAt + GROQ_GAP_MS - Date.now();
+    if (wait > 0) await sleep(wait);
+    try {
+      return await groq(prompt);
+    } finally {
+      lastGroqAt = Date.now();
+    }
+  });
+  groqChain = run.catch(() => undefined);
+  return run;
+}
+
 async function guessWithGroq(l: Launch): Promise<string | null> {
+  if (groqCalls >= GROQ_MAX_CALLS) {
+    why(l.name, "groq_cap_reached", { max: GROQ_MAX_CALLS });
+    return null;
+  }
+  groqCalls++;
   why(l.name, "groq_attempt", { keySet: !!process.env.GROQ_API_KEY });
   const prompt = `Search the web and find the official website (homepage) of this startup, which launched on Product Hunt recently.
 
@@ -177,13 +215,16 @@ If you cannot find it, answer null. Do not invent a URL.
 Respond with ONLY this JSON and nothing else: {"url": "https://..." }  or  {"url": null}`;
 
   let text: string;
+  let model = "";
   try {
-    text = await groq(prompt);
+    const g = await groqQueued(prompt);
+    text = g.text;
+    model = g.model;
   } catch (e) {
     why(l.name, "groq_failed", { error: (e as Error).message });
     return null;
   }
-  why(l.name, "groq_answer", { text: text.replace(/\s+/g, " ").slice(0, 200) });
+  why(l.name, "groq_answer", { model, text: text.replace(/\s+/g, " ").slice(0, 200) });
   const m = text.match(/\{[\s\S]*?\}/);
   if (!m) {
     why(l.name, "groq_no_json");
