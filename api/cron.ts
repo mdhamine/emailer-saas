@@ -12,7 +12,7 @@ const MAX_PER_RUN = Number(process.env.MAX_PER_RUN ?? 15);
 
 // Vercel kills the function at 300s with NO report and NO emails. These budgets keep every run inside that.
 const PREPARE_BUDGET_MS = Number(process.env.PREPARE_BUDGET_MS ?? 140_000); // stop STARTING new launches after this
-const PER_LAUNCH_MS = Number(process.env.PER_LAUNCH_MS ?? 75_000); // give up on a single launch after this
+const PER_LAUNCH_MS = Number(process.env.PER_LAUNCH_MS ?? 110_000); // give up on a single launch after this (must exceed the Groq call cap)
 const SEND_DEADLINE_MS = Number(process.env.SEND_DEADLINE_MS ?? 270_000); // stop sending after this
 
 type Prep = { draft?: Draft; skip?: string };
@@ -79,7 +79,7 @@ export async function GET(req: Request): Promise<Response> {
   try {
     const runStart = Date.now();
     const window = dayWindow(date);
-    const launches = await fetchLaunches(window, Number(process.env.LAUNCH_COUNT ?? 100));
+    const launches = await fetchLaunches(window, Number(process.env.LAUNCH_COUNT ?? 200));
 
     // Launches are sorted by votes and we only send MAX_PER_RUN, so once enough drafts are ready
     // there is no point preparing the rest. The +5 margin covers in-run duplicates and failed claims.
