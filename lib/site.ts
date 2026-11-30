@@ -4,6 +4,9 @@ import { env, sleep } from "./util";
 const UA =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
+// cron.ts imports this to tell "couldn't look it up" apart from real errors.
+export class LookupIncomplete extends Error {}
+
 // Launch names that are already a domain (e.g. "distribution.dev") skip the lookup.
 const DOMAIN_NAME = /^[a-z0-9][a-z0-9-]*\.[a-z]{2,}$/i;
 
@@ -23,8 +26,10 @@ function isBadHost(u: string): boolean {
 // One log line per failure so Vercel logs say exactly why a launch ended up as no_site.
 const notes: string[] = [];
 export function takeSiteNotes(): string[] {
-  groqCalls = 0; // called once at the end of every run, so the per-run Groq cap and timer start fresh
+  // called once at the end of every run, so the per-run Groq cap, timer and rate-limit flag start fresh
+  groqCalls = 0;
   groqRunStart = 0;
+  groqDisabled = false;
   return notes.splice(0, notes.length);
 }
 function why(name: string, step: string, extra: Record<string, unknown> = {}) {
@@ -137,6 +142,40 @@ async function searchSite(l: Launch): Promise<string | null> {
   return null;
 }
 
+// Free guess before any LLM call: most launches live at name.com / .io / .ai / ...
+// All TLDs are checked in parallel. A candidate only counts if the page actually mentions the product
+// name AND at least one word from its tagline, so parked or unrelated domains don't pass.
+const GUESS_TLDS = ["com", "io", "ai", "app", "co", "dev", "so", "xyz"];
+
+async function guessDomains(l: Launch): Promise<string | null> {
+  const base = l.name.toLowerCase().replace(/\.[a-z]{2,}$/, "").replace(/[^a-z0-9]/g, "");
+  if (base.length < 3) return null;
+  const nameLower = l.name.toLowerCase();
+  const words = l.tagline.toLowerCase().split(/\W+/).filter((w) => w.length >= 5);
+  const hits = await Promise.all(
+    GUESS_TLDS.map(async (t) => {
+      const url = `https://${base}.${t}`;
+      try {
+        const r = await fetch(url, {
+          redirect: "follow",
+          signal: AbortSignal.timeout(5000),
+          headers: { "User-Agent": UA, Accept: "text/html" },
+        });
+        if (!r.ok) return null;
+        const html = (await r.text()).slice(0, 300_000).toLowerCase();
+        const mentionsName = html.includes(nameLower);
+        const mentionsTagline = !words.length || words.some((w) => html.includes(w));
+        return mentionsName && mentionsTagline ? url : null;
+      } catch {
+        return null;
+      }
+    }),
+  );
+  const hit = hits.find(Boolean) ?? null; // TLD order above decides ties (.com first)
+  if (hit) why(l.name, "domain_guess_hit", { url: hit });
+  return hit;
+}
+
 // Groq (OpenAI-compatible API). Chat models tried in order; a 404 moves to the next one.
 // Set GROQ_MODEL in the environment to override the first choice without a code change.
 // gpt-oss models can search the web through Groq's built-in browser_search tool (enabled in the request
@@ -149,49 +188,43 @@ const GROQ_CALL_MS = Number(process.env.GROQ_CALL_MS ?? 45_000);
 async function groq(prompt: string): Promise<{ text: string; model: string }> {
   const candidates = [...new Set([process.env.GROQ_MODEL, ...MODEL_CANDIDATES].filter(Boolean) as string[])];
   let lastError = "no model tried";
-  const deadline = Date.now() + GROQ_CALL_MS; // hard cap for this whole call, retries and model fallbacks included
+  const deadline = Date.now() + GROQ_CALL_MS; // hard cap for this whole call, model fallbacks included
 
   for (const model of candidates) {
-    for (let attempt = 0; attempt < 4; attempt++) {
-      if (deadline - Date.now() < 5000) throw new Error(`Groq call deadline reached. Last: ${lastError.slice(0, 160)}`);
-      const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          Authorization: `Bearer ${env("GROQ_API_KEY").trim()}`,
-        },
-        body: JSON.stringify({
-          model,
-          messages: [{ role: "user", content: prompt }],
-          temperature: 0,
-          ...(model.startsWith("openai/gpt-oss")
-            ? { tools: [{ type: "browser_search" }], tool_choice: "required" }
-            : {}),
-        }),
-        signal: AbortSignal.timeout(Math.min(40_000, deadline - Date.now())),
-      });
-      if (res.status === 429) {
-        // Rate limited: wait as long as Groq says (Retry-After), then retry. Limits are per model,
-        // so if this model stays limited we fall through to the next candidate.
-        lastError = `Groq 429 for model ${model}: ${(await res.text()).slice(0, 160)}`;
-        if (attempt < 3) {
-          const ra = Number(res.headers.get("retry-after"));
-          await sleep(Math.min((ra > 0 ? ra * 1000 : 8000) + 500, 15_000));
-          continue;
-        }
-        why("groq", "model_rate_limited", { model });
-        break;
-      }
-      if (res.status === 400 || res.status === 403 || res.status === 404) {
-        // model unknown / not enabled for this org / rejected: try the next candidate, but say so
-        lastError = `Groq ${res.status} for model ${model}: ${(await res.text()).slice(0, 200)}`;
-        why("groq", "model_skipped", { model, status: res.status, detail: lastError.slice(0, 160) });
-        break;
-      }
-      if (!res.ok) throw new Error(`Groq ${res.status} (${model}): ${(await res.text()).slice(0, 200)}`);
-      const data: any = await res.json();
-      return { text: data.choices?.[0]?.message?.content ?? "", model };
+    if (deadline - Date.now() < 5000) throw new Error(`Groq call deadline reached. Last: ${lastError.slice(0, 160)}`);
+    const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        Authorization: `Bearer ${env("GROQ_API_KEY").trim()}`,
+      },
+      body: JSON.stringify({
+        model,
+        messages: [{ role: "user", content: prompt }],
+        temperature: 0,
+        ...(model.startsWith("openai/gpt-oss")
+          ? { tools: [{ type: "browser_search" }], tool_choice: "required" }
+          : {}),
+      }),
+      signal: AbortSignal.timeout(Math.min(40_000, deadline - Date.now())),
+    });
+    if (res.status === 429) {
+      // Rate limited: do NOT retry. Each browser_search call can use ~37k tokens, so retrying only burns
+      // more of the quota. Switch Groq off for the rest of this run; the next daily run starts fresh.
+      lastError = `Groq 429 for model ${model}: ${(await res.text()).slice(0, 160)}`;
+      groqDisabled = true;
+      why("groq", "rate_limited_disabled_for_run", { model, detail: lastError.slice(0, 160) });
+      throw new Error(lastError);
     }
+    if (res.status === 400 || res.status === 403 || res.status === 404) {
+      // model unknown / not enabled for this org / rejected: try the next candidate, but say so
+      lastError = `Groq ${res.status} for model ${model}: ${(await res.text()).slice(0, 200)}`;
+      why("groq", "model_skipped", { model, status: res.status, detail: lastError.slice(0, 160) });
+      continue;
+    }
+    if (!res.ok) throw new Error(`Groq ${res.status} (${model}): ${(await res.text()).slice(0, 200)}`);
+    const data: any = await res.json();
+    return { text: data.choices?.[0]?.message?.content ?? "", model };
   }
   throw new Error(`${lastError}. Tried: ${candidates.join(", ")}`);
 }
@@ -199,7 +232,7 @@ async function groq(prompt: string): Promise<{ text: string; model: string }> {
 // All Groq calls go through ONE queue with a gap between them, no matter how many launches are
 // processed in parallel. This is what stops the "sent too fast" 429s.
 const GROQ_GAP_MS = Number(process.env.GROQ_GAP_MS ?? 4000);
-const GROQ_MAX_CALLS = Number(process.env.GROQ_MAX_CALLS ?? 20);
+const GROQ_MAX_CALLS = Number(process.env.GROQ_MAX_CALLS ?? 4);
 // Search lookups run one at a time (~10-20s each). Stop starting new ones after this many ms so the run
 // still has time to find emails and send inside Vercel's 300s limit.
 const GROQ_BUDGET_MS = Number(process.env.GROQ_BUDGET_MS ?? 110_000);
@@ -207,9 +240,11 @@ let groqRunStart = 0;
 let groqChain: Promise<unknown> = Promise.resolve();
 let lastGroqAt = 0;
 let groqCalls = 0;
+let groqDisabled = false; // set on a 429, cleared by takeSiteNotes() at the end of the run
 
 function groqQueued(prompt: string): Promise<{ text: string; model: string }> {
   const run = groqChain.then(async () => {
+    if (groqDisabled) throw new Error("Groq disabled for this run (rate limited)");
     const wait = lastGroqAt + GROQ_GAP_MS - Date.now();
     if (wait > 0) await sleep(wait);
     try {
@@ -224,8 +259,8 @@ function groqQueued(prompt: string): Promise<{ text: string; model: string }> {
 
 async function guessWithGroq(l: Launch): Promise<string | null> {
   if (!groqRunStart) groqRunStart = Date.now();
-  if (groqCalls >= GROQ_MAX_CALLS || Date.now() - groqRunStart > GROQ_BUDGET_MS) {
-    why(l.name, "groq_cap_reached", { calls: groqCalls, elapsedMs: Date.now() - groqRunStart });
+  if (groqDisabled || groqCalls >= GROQ_MAX_CALLS || Date.now() - groqRunStart > GROQ_BUDGET_MS) {
+    why(l.name, "groq_cap_reached", { calls: groqCalls, disabled: groqDisabled, elapsedMs: Date.now() - groqRunStart });
     return null;
   }
   groqCalls++;
@@ -284,7 +319,7 @@ export async function findSite(l: Launch): Promise<string | null> {
   }
 
   // 2) Product Hunt's redirect. Use it right away if the page checks out; otherwise keep it
-  //    as a fallback and let search / Groq try first (same order as the original code).
+  //    as a fallback and let search / guessing try first (same order as the original code).
   const resolved = await resolvePhRedirect(l.website, name);
   if (resolved && (await looksRight(resolved, name))) return resolved;
 
@@ -292,11 +327,15 @@ export async function findSite(l: Launch): Promise<string | null> {
   const searched = await searchSite(l);
   if (searched) return searched;
 
-  // 4) Last resort: LLM guess from memory
+  // 4) Free domain guess (name.com, name.io, ...), verified against the page text. No LLM, no quota.
+  const domainGuess = await guessDomains(l);
+  if (domainGuess) return domainGuess;
+
+  // 5) Last resort: LLM web search (capped, and switched off for the run after a 429)
   const guessed = await guessWithGroq(l);
   if (guessed) return guessed;
 
-  // 5) Nothing verified anything better: use the unverified redirect target rather than lose the launch
+  // 6) Nothing verified anything better: use the unverified redirect target rather than lose the launch
   if (resolved) {
     why(name, "using_unverified_redirect", { resolved });
     return resolved;
