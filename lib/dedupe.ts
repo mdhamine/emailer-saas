@@ -25,6 +25,12 @@ function isHardcoded(email: string): boolean {
 // Loosely typed on purpose: node-redis' generic client types differ between versions and can fail the build.
 let client: any = null;
 
+// Opt-in escape hatch: ALLOW_NO_REDIS=true lets the tool run without REDIS_URL. Then only the hardcoded list
+// and an in-memory set (this server process only) protect against duplicates, so the same company
+// could be emailed again on a later day. Set REDIS_URL for real protection.
+const noRedisMode = () => !process.env.REDIS_URL && process.env.ALLOW_NO_REDIS === "true";
+const memory = new Set<string>();
+
 // Reused across warm invocations; created lazily on first use.
 async function redis(): Promise<any> {
   if (!client) {
@@ -54,6 +60,7 @@ export async function alreadyEmailed(email: string): Promise<boolean> {
   if (isHardcoded(email)) return true;
   const key = keyFor(email);
   if (!key) return true; // unparseable address: skip it
+  if (noRedisMode()) return memory.has(key);
   return (await (await redis()).exists(key)) === 1;
 }
 
@@ -63,6 +70,11 @@ export async function claim(email: string): Promise<boolean> {
   if (isHardcoded(email)) return false;
   const key = keyFor(email);
   if (!key) return false;
+  if (noRedisMode()) {
+    if (memory.has(key)) return false;
+    memory.add(key);
+    return true;
+  }
   const r = await (await redis()).sendCommand(["SET", key, new Date().toISOString(), "NX"]);
   return r === "OK";
 }
@@ -70,5 +82,10 @@ export async function claim(email: string): Promise<boolean> {
 // Undo a claim if the send fails, so the company isn't blocked forever by an email that never went out.
 export async function release(email: string): Promise<void> {
   const key = keyFor(email);
-  if (key) await (await redis()).del(key);
+  if (!key) return;
+  if (noRedisMode()) {
+    memory.delete(key);
+    return;
+  }
+  await (await redis()).del(key);
 }
