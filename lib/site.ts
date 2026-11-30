@@ -23,7 +23,8 @@ function isBadHost(u: string): boolean {
 // One log line per failure so Vercel logs say exactly why a launch ended up as no_site.
 const notes: string[] = [];
 export function takeSiteNotes(): string[] {
-  groqCalls = 0; // called once at the end of every run, so the per-run Groq cap starts fresh
+  groqCalls = 0; // called once at the end of every run, so the per-run Groq cap and timer start fresh
+  groqRunStart = 0;
   return notes.splice(0, notes.length);
 }
 function why(name: string, step: string, extra: Record<string, unknown> = {}) {
@@ -38,7 +39,7 @@ function nameKey(name: string): string {
 // "mismatch" only when we are fairly sure the URL is WRONG (domain doesn't exist, 404, or the page
 // loads fine but never mentions the product). Blocked / timeout / 403 means "can't tell", so we accept:
 // many real startup sites refuse Vercel's IPs, and the old strict check rejected them as no_site.
-async function verify(url: string, name: string): Promise<"ok" | "blocked" | "mismatch"> {
+async function verify(url: string, name: string, strict = true): Promise<"ok" | "blocked" | "mismatch"> {
   const key = nameKey(name);
   try {
     if (key.length >= 3 && new URL(url).hostname.toLowerCase().includes(key)) return "ok";
@@ -50,15 +51,16 @@ async function verify(url: string, name: string): Promise<"ok" | "blocked" | "mi
     if (r.status === 404 || r.status === 410) return "mismatch";
     if (!r.ok) return "blocked";
     const html = (await r.text()).slice(0, 300_000).toLowerCase();
-    return key.length < 3 || html.includes(key) ? "ok" : "mismatch";
+    // strict=false (URLs that came from a web search): never reject just because the page text lacks the name
+    return key.length < 3 || html.includes(key) || !strict ? "ok" : "mismatch";
   } catch (e) {
     const code = (e as any)?.cause?.code;
     return code === "ENOTFOUND" ? "mismatch" : "blocked";
   }
 }
 
-async function looksRight(url: string, name: string): Promise<boolean> {
-  const v = await verify(url, name);
+async function looksRight(url: string, name: string, strict = true): Promise<boolean> {
+  const v = await verify(url, name, strict);
   if (v === "mismatch") why(name, "rejected_by_verify", { url });
   return v !== "mismatch";
 }
@@ -98,6 +100,17 @@ async function resolvePhRedirect(url: string, name: string): Promise<string | nu
   return null;
 }
 
+// Normal sites: just the origin. GitHub Pages project sites live under a path
+// (hensobo.github.io/earth-now/), so keep the first path segment or the origin is the wrong page.
+function siteRoot(raw: string): string {
+  const u = new URL(raw);
+  if (/\.github\.io$/i.test(u.hostname)) {
+    const seg = u.pathname.split("/").filter(Boolean)[0];
+    if (seg) return `${u.origin}/${seg}`;
+  }
+  return u.origin;
+}
+
 // Optional fallback: real web search (set BRAVE_API_KEY). Much better than asking an LLM to guess.
 async function searchSite(l: Launch): Promise<string | null> {
   const key = process.env.BRAVE_API_KEY;
@@ -115,8 +128,8 @@ async function searchSite(l: Launch): Promise<string | null> {
     const data: any = await r.json();
     for (const res of data.web?.results ?? []) {
       if (!res?.url || isBadHost(res.url)) continue;
-      const origin = new URL(res.url).origin;
-      if (await looksRight(origin, l.name)) return origin;
+      const origin = siteRoot(res.url);
+      if (await looksRight(origin, l.name, false)) return origin;
     }
   } catch (e) {
     why(l.name, "search_error", { error: (e as Error).message });
@@ -182,7 +195,11 @@ async function groq(prompt: string): Promise<{ text: string; model: string }> {
 // All Groq calls go through ONE queue with a gap between them, no matter how many launches are
 // processed in parallel. This is what stops the "sent too fast" 429s.
 const GROQ_GAP_MS = Number(process.env.GROQ_GAP_MS ?? 4000);
-const GROQ_MAX_CALLS = Number(process.env.GROQ_MAX_CALLS ?? 8); // per run: each search lookup takes ~10-20s and they run one at a time
+const GROQ_MAX_CALLS = Number(process.env.GROQ_MAX_CALLS ?? 20);
+// Search lookups run one at a time (~10-20s each). Stop starting new ones after this many ms so the run
+// still has time to find emails and send inside Vercel's 300s limit.
+const GROQ_BUDGET_MS = Number(process.env.GROQ_BUDGET_MS ?? 140_000);
+let groqRunStart = 0;
 let groqChain: Promise<unknown> = Promise.resolve();
 let lastGroqAt = 0;
 let groqCalls = 0;
@@ -202,8 +219,9 @@ function groqQueued(prompt: string): Promise<{ text: string; model: string }> {
 }
 
 async function guessWithGroq(l: Launch): Promise<string | null> {
-  if (groqCalls >= GROQ_MAX_CALLS) {
-    why(l.name, "groq_cap_reached", { max: GROQ_MAX_CALLS });
+  if (!groqRunStart) groqRunStart = Date.now();
+  if (groqCalls >= GROQ_MAX_CALLS || Date.now() - groqRunStart > GROQ_BUDGET_MS) {
+    why(l.name, "groq_cap_reached", { calls: groqCalls, elapsedMs: Date.now() - groqRunStart });
     return null;
   }
   groqCalls++;
@@ -248,8 +266,8 @@ Respond with ONLY this JSON and nothing else: {"url": "https://..." }  or  {"url
     return null;
   }
 
-  const origin = new URL(url).origin;
-  return (await looksRight(origin, l.name)) ? origin : null;
+  const origin = siteRoot(url);
+  return (await looksRight(origin, l.name, false)) ? origin : null;
 }
 
 export async function findSite(l: Launch): Promise<string | null> {
