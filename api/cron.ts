@@ -159,7 +159,7 @@ export async function GET(req: Request): Promise<Response> {
     lines.push(`Skipped: ${JSON.stringify(skips)}`);
     lines.push(`Elapsed: ${Math.round((Date.now() - runStart) / 1000)}s of 300s`);
     const on = (k: string) => (process.env[k] ? "set" : "MISSING");
-    lines.push(`Env: GROQ_API_KEY=${on("GROQ_API_KEY")}, BRAVE_API_KEY=${on("BRAVE_API_KEY")}`);
+    lines.push(`Env: GROQ_API_KEY=${on("GROQ_API_KEY")}, MONGODB_URL=${on("MONGODB_URL")}`);
 
     if (sent.length) {
       lines.push("", "=== SENT ===");
