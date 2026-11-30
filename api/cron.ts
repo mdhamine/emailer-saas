@@ -58,7 +58,7 @@ async function prepare(l: Launch): Promise<{ draft?: Draft; skip?: string }> {
     if (await alreadyEmailed(email)) return { skip: "already_emailed" };
     const pitch = await writePitch(l, contact.text);
     if (pitch.fit_score < MIN_FIT) return { skip: "low_fit" };
-    return { draft: { launch: l, to: email, source: contact.source, ...pitch } };
+    return { draft: { launch: l, to: email, source: `${contact.source} @ ${site}`, ...pitch } };
   } catch (e) {
     if (e instanceof LookupIncomplete) return { skip: "lookup_incomplete" };
     return { skip: `error: ${(e as Error).message}` };
@@ -77,6 +77,12 @@ export async function GET(req: Request): Promise<Response> {
   const date = new URL(req.url).searchParams.get("date") ?? undefined;
 
   try {
+    // Without Redis every launch that reaches the dedupe step throws, so nothing could ever be sent.
+    // Fail immediately (and say so in the report) instead of spending a minute finding contacts first.
+    if (!process.env.REDIS_URL && process.env.ALLOW_NO_REDIS !== "true") {
+      throw new Error("REDIS_URL is not set. Add it in Vercel (e.g. Upstash Redis), or set ALLOW_NO_REDIS=true to run without cross-day dedupe.");
+    }
+
     const runStart = Date.now();
     const window = dayWindow(date);
     const launches = await fetchLaunches(window, Number(process.env.LAUNCH_COUNT ?? 100));
