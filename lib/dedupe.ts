@@ -28,7 +28,13 @@ let client: any = null;
 // Reused across warm invocations; created lazily on first use.
 async function redis(): Promise<any> {
   if (!client) {
-    const c: any = createClient({ url: process.env.REDIS_URL });
+    // Fail closed: without Redis we can't guarantee no duplicate emails, so refuse to send.
+    // (Without a URL, node-redis would retry localhost forever and hang the whole run.)
+    if (!process.env.REDIS_URL) throw new Error("REDIS_URL is not set");
+    const c: any = createClient({
+      url: process.env.REDIS_URL,
+      socket: { connectTimeout: 5000, reconnectStrategy: false },
+    });
     c.on("error", (e: Error) => console.error("redis:", e.message));
     await c.connect();
     client = c;
