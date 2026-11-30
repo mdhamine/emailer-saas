@@ -1,6 +1,8 @@
 import { getDomain } from "tldts";
 
-const PATHS = ["/contact", "/contact-us", "/about", "/about-us", "/team", "/company", "/support", "/privacy", "/terms"];
+// Most emails live on these, so they are fetched first. The rest only run if nothing on-domain turned up.
+const PRIMARY = ["/contact", "/contact-us", "/about"];
+const SECONDARY = ["/about-us", "/team", "/company", "/support", "/privacy", "/terms"];
 const UA =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 const HEADERS = {
@@ -67,11 +69,12 @@ async function resolveWebsite(url: string): Promise<string | null> {
   return null;
 }
 
-async function get(url: string): Promise<{ html: string; finalUrl: string } | null> {
+// timeoutMs: homepage gets the full 8s, the extra contact/about pages get 5s (they are optional).
+async function get(url: string, timeoutMs = 5000): Promise<{ html: string; finalUrl: string } | null> {
   try {
     const r = await fetch(url, {
       redirect: "follow",
-      signal: AbortSignal.timeout(8000),
+      signal: AbortSignal.timeout(timeoutMs),
       headers: HEADERS,
     });
     const type = r.headers.get("content-type") ?? "";
@@ -133,13 +136,13 @@ export async function findContact(website: string): Promise<Contact | null> {
     return null;
   }
 
-  let home = await get(site);
+  let home = await get(site, 8000);
   if (!home) {
     // retry with/without www
     try {
       const u = new URL(site);
       u.hostname = u.hostname.startsWith("www.") ? u.hostname.slice(4) : "www." + u.hostname;
-      home = await get(u.toString());
+      home = await get(u.toString(), 8000);
     } catch {
       /* ignore */
     }
@@ -152,16 +155,26 @@ export async function findContact(website: string): Promise<Contact | null> {
   const origin = new URL(home.finalUrl).origin;
   const siteRoot = rootDomain(new URL(home.finalUrl).hostname);
 
-  const others = await Promise.all(PATHS.map((p) => get(origin + p)));
-  const pages = [
-    { path: "/", html: home.html },
-    ...others.map((o, i) => (o ? { path: PATHS[i], html: o.html } : null)),
-  ].filter(Boolean) as { path: string; html: string }[];
-
   const found = new Map<string, { mailto: boolean; page: string }>();
-  for (const p of pages) extract(p.html, found, p.path);
+  let pageCount = 1;
+  extract(home.html, found, "/");
+
+  // Fetch the most likely pages first; only fall back to the rest when no on-domain address was found.
+  const collect = async (paths: string[]) => {
+    const res = await Promise.all(paths.map((p) => get(origin + p)));
+    res.forEach((o, i) => {
+      if (!o) return;
+      pageCount++;
+      extract(o.html, found, paths[i]);
+    });
+  };
+  const hasOnDomain = () => [...found.keys()].some((e) => rootDomain(e.split("@")[1]) === siteRoot);
+
+  await collect(PRIMARY);
+  if (!hasOnDomain()) await collect(SECONDARY);
+
   if (found.size === 0) {
-    log(site, `no email found on ${pages.length} page(s)`);
+    log(site, `no email found on ${pageCount} page(s)`);
     return null;
   }
 
