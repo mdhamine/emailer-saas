@@ -4,6 +4,11 @@ export interface Launch {
   tagline: string;
   website: string;
   url: string;
+  description?: string;
+  slug?: string;
+  votesCount?: number;
+  createdAt?: string;
+  makers?: { name?: string; username?: string; twitterUsername?: string; websiteUrl?: string }[];
 }
 
 const ENDPOINT = "https://api.producthunt.com/v2/api/graphql";
@@ -14,7 +19,10 @@ const QUERY = `
   query ($after: String, $start: DateTime, $end: DateTime) {
     posts(first: ${PAGE_SIZE}, after: $after, postedAfter: $start, postedBefore: $end, order: VOTES) {
       pageInfo { hasNextPage endCursor }
-      nodes { id name tagline website url }
+      nodes {
+        id name tagline description slug website url votesCount createdAt
+        makers { name username twitterUsername websiteUrl }
+      }
     }
   }
 `;
@@ -86,3 +94,40 @@ export function yesterdayWindowUTC(now = new Date()) {
 
 /** Name used by the existing api/cron.ts. */
 export const dayWindow = yesterdayWindowUTC;
+
+const toIso = (v: unknown): string | undefined =>
+  v instanceof Date ? v.toISOString() : typeof v === "string" ? v : undefined;
+
+/**
+ * Name used by the existing api/cron.ts. Accepts any of:
+ *   fetchLaunches()                       -> yesterday's window
+ *   fetchLaunches(window)                 -> window = { start, end } (or after/before, Dates or strings)
+ *   fetchLaunches(startISO, endISO)
+ *   fetchLaunches(window, limit)
+ *   fetchLaunches(startISO, endISO, limit)
+ * Returns ALL launches unless a numeric limit is passed.
+ */
+export async function fetchLaunches(a?: any, b?: any, c?: any): Promise<Launch[]> {
+  let start: string | undefined;
+  let end: string | undefined;
+  let limit: number | undefined;
+
+  if (a && typeof a === "object" && !(a instanceof Date)) {
+    start = toIso(a.start ?? a.after ?? a.postedAfter ?? a.from);
+    end = toIso(a.end ?? a.before ?? a.postedBefore ?? a.to);
+    limit = typeof b === "number" ? b : typeof a.limit === "number" ? a.limit : undefined;
+  } else if (a !== undefined) {
+    start = toIso(a);
+    end = toIso(b);
+    limit = typeof c === "number" ? c : typeof b === "number" ? b : undefined;
+  }
+
+  if (!start || !end) {
+    const w = yesterdayWindowUTC();
+    start = w.start;
+    end = w.end;
+  }
+
+  const all = await fetchAllLaunches(start, end);
+  return limit && limit > 0 ? all.slice(0, limit) : all;
+}
