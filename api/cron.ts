@@ -10,6 +10,29 @@ import { alreadyEmailed, claim, release } from "../lib/dedupe";
 const MIN_FIT = Number(process.env.MIN_FIT ?? 7);
 const MAX_PER_RUN = Number(process.env.MAX_PER_RUN ?? 15);
 
+// Vercel kills the function at 300s with NO report and NO emails. These budgets keep every run inside that.
+const PREPARE_BUDGET_MS = Number(process.env.PREPARE_BUDGET_MS ?? 140_000); // stop STARTING new launches after this
+const PER_LAUNCH_MS = Number(process.env.PER_LAUNCH_MS ?? 75_000); // give up on a single launch after this
+const SEND_DEADLINE_MS = Number(process.env.SEND_DEADLINE_MS ?? 270_000); // stop sending after this
+
+type Prep = { draft?: Draft; skip?: string };
+
+function withDeadline<T>(p: Promise<T>, ms: number, fallback: T): Promise<T> {
+  return new Promise((resolve) => {
+    const t = setTimeout(() => resolve(fallback), ms);
+    p.then(
+      (v) => {
+        clearTimeout(t);
+        resolve(v);
+      },
+      () => {
+        clearTimeout(t);
+        resolve(fallback);
+      },
+    );
+  });
+}
+
 async function pool<T, R>(items: T[], size: number, fn: (x: T) => Promise<R>): Promise<R[]> {
   const out: R[] = [];
   let i = 0;
@@ -53,9 +76,17 @@ export async function GET(req: Request): Promise<Response> {
   const date = new URL(req.url).searchParams.get("date") ?? undefined;
 
   try {
+    const runStart = Date.now();
     const window = dayWindow(date);
     const launches = await fetchLaunches(window, Number(process.env.LAUNCH_COUNT ?? 20));
-    const results = await pool(launches, 2, prepare); // low concurrency keeps free-tier API limits happy
+    const results = await pool(
+      launches,
+      2, // low concurrency keeps free-tier API limits happy
+      (l): Promise<Prep> =>
+        Date.now() - runStart > PREPARE_BUDGET_MS
+          ? Promise.resolve<Prep>({ skip: "time_budget" })
+          : withDeadline<Prep>(prepare(l), PER_LAUNCH_MS, { skip: "launch_timeout" }),
+    );
 
     const skips: Record<string, number> = {};
     const errors: string[] = [];
@@ -82,6 +113,10 @@ export async function GET(req: Request): Promise<Response> {
     const sent: Sent[] = [];
     const failed: Failed[] = [];
     for (const d of batch) {
+      if (Date.now() - runStart > SEND_DEADLINE_MS) {
+        skips.send_time_budget = (skips.send_time_budget ?? 0) + 1;
+        continue;
+      }
       // Atomically reserve this company before sending; skip if someone (or an earlier run) already has it.
       if (!(await claim(d.to))) {
         skips.already_emailed = (skips.already_emailed ?? 0) + 1;
@@ -113,6 +148,7 @@ export async function GET(req: Request): Promise<Response> {
     lines.push(`Passed filters: ${drafts.length} (max per run: ${MAX_PER_RUN})`);
     lines.push(`Sent: ${sent.length}   Failed: ${failed.length}`);
     lines.push(`Skipped: ${JSON.stringify(skips)}`);
+    lines.push(`Elapsed: ${Math.round((Date.now() - runStart) / 1000)}s of 300s`);
     const on = (k: string) => (process.env[k] ? "set" : "MISSING");
     lines.push(`Env: GROQ_API_KEY=${on("GROQ_API_KEY")}, REDIS_URL=${on("REDIS_URL")}, BRAVE_API_KEY=${on("BRAVE_API_KEY")}`);
 
