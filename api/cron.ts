@@ -79,7 +79,7 @@ export async function GET(req: Request): Promise<Response> {
   try {
     const runStart = Date.now();
     const window = dayWindow(date);
- const launches = (await fetchLaunches(window, Number(process.env.LAUNCH_COUNT ?? 200))).toReversed();
+ const launches = (await fetchLaunches(window, Number(process.env.LAUNCH_COUNT ?? 400))).toReversed();
 
 
     // Launches are sorted by votes and we only send MAX_PER_RUN, so once enough drafts are ready
