@@ -1,3 +1,5 @@
+import { getPublicSuffix } from "tldts";
+
 export function env(key: string): string {
   const v = process.env[key];
   if (!v) throw new Error(`Missing env var ${key}`);
@@ -15,4 +17,17 @@ export function isBlocked(email: string): boolean {
   const e = email.toLowerCase();
   const domain = e.split("@")[1];
   return blocklist.some((b) => b === e || b === domain || b === `@${domain}`);
+}
+
+// Only send to these TLDs. Override with ALLOWED_TLDS=ai,com,co,app in env.
+const allowedTlds = (process.env.ALLOWED_TLDS ?? "ai,com,co,app")
+  .split(",")
+  .map((s) => s.trim().toLowerCase().replace(/^\./, ""))
+  .filter(Boolean);
+
+// Uses the public suffix, so "foo.co.uk" (suffix "co.uk") does NOT match ".co".
+export function isAllowedTld(email: string): boolean {
+  const host = email.trim().toLowerCase().split("@").pop() ?? "";
+  const suffix = getPublicSuffix(host);
+  return !!suffix && allowedTlds.includes(suffix);
 }
