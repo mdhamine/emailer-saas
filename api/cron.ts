@@ -4,7 +4,7 @@ import { findContact, takeFinderNotes } from "../lib/finder";
 import { findSite, takeSiteNotes, LookupIncomplete } from "../lib/site";
 import { writePitch } from "../lib/pitch";
 import { sendPitch, sendReport, type Draft } from "../lib/mail";
-import { isBlocked, sleep } from "../lib/util";
+import { isBlocked, isAllowedTld, sleep } from "../lib/util";
 import { alreadyEmailed, claim, release } from "../lib/dedupe";
 
 const MIN_FIT = Number(process.env.MIN_FIT ?? 7);
@@ -12,7 +12,7 @@ const MAX_PER_RUN = Number(process.env.MAX_PER_RUN ?? 15);
 
 // Vercel kills the function at 300s with NO report and NO emails. These budgets keep every run inside that.
 const PREPARE_BUDGET_MS = Number(process.env.PREPARE_BUDGET_MS ?? 140_000); // stop STARTING new launches after this
-const PER_LAUNCH_MS = Number(process.env.PER_LAUNCH_MS ?? 110_000); // give up on a single launch after this (must exceed the Groq call cap)
+const PER_LAUNCH_MS = Number(process.env.PER_LAUNCH_MS ?? 75_000); // give up on a single launch after this
 const SEND_DEADLINE_MS = Number(process.env.SEND_DEADLINE_MS ?? 270_000); // stop sending after this
 
 type Prep = { draft?: Draft; skip?: string };
@@ -54,6 +54,7 @@ async function prepare(l: Launch): Promise<{ draft?: Draft; skip?: string }> {
     const contact = await findContact(site);
     if (!contact) return { skip: "no_email" };
     const email = contact.email.toLowerCase();
+    if (!isAllowedTld(email)) return { skip: "tld_not_allowed" };
     if (isBlocked(email)) return { skip: "blocklisted" };
     if (await alreadyEmailed(email)) return { skip: "already_emailed" };
     const pitch = await writePitch(l, contact.text);
@@ -79,8 +80,7 @@ export async function GET(req: Request): Promise<Response> {
   try {
     const runStart = Date.now();
     const window = dayWindow(date);
- const launches = (await fetchLaunches(window, Number(process.env.LAUNCH_COUNT ?? 400))).toReversed();
-
+    const launches = await fetchLaunches(window, Number(process.env.LAUNCH_COUNT ?? 100));
 
     // Launches are sorted by votes and we only send MAX_PER_RUN, so once enough drafts are ready
     // there is no point preparing the rest. The +5 margin covers in-run duplicates and failed claims.
