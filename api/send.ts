@@ -9,7 +9,7 @@ import { launchesCol, type LaunchDoc, type Provider } from "../lib/db";
 // One handler for all three providers:  /api/send?provider=resend|brevo|mailjet
 // Each run claims pending launches from Mongo (atomically, so crons never overlap), prepares and sends them.
 const MIN_FIT = Number(process.env.MIN_FIT ?? 7);
-const MAX_PER_RUN = Number(process.env.MAX_PER_RUN ?? 5); // per provider
+const MAX_PER_RUN = Number(process.env.MAX_PER_RUN ?? 15); // per provider
 const MAX_AGE_DAYS = Number(process.env.MAX_AGE_DAYS ?? 3); // ignore launches older than this
 const CONCURRENCY = Number(process.env.PREPARE_CONCURRENCY ?? 4);
 const START_BUDGET_MS = Number(process.env.START_BUDGET_MS ?? 190_000); // stop claiming new launches after this
