@@ -13,7 +13,7 @@ export async function GET(req: Request): Promise<Response> {
     const date = new URL(req.url).searchParams.get("date") ?? undefined;
     const window = dayWindow(date);
     const day = window.start.slice(0, 10);
-    const list = await fetchLaunches(window, Number(process.env.LAUNCH_COUNT ?? 100));
+    const list = await fetchLaunches(window, Number(process.env.LAUNCH_COUNT ?? 500));
 
     let inserted = 0;
     if (list.length) {
