@@ -2,8 +2,6 @@ import { Resend } from "resend";
 import type { Launch } from "./producthunt";
 import { env } from "./util";
 
-const resend = new Resend(process.env.RESEND_API_KEY);
-
 export type Draft = {
   launch: Launch;
   to: string;
@@ -13,6 +11,8 @@ export type Draft = {
   body: string;
   reason: string;
 };
+
+const resend = new Resend(process.env.RESEND_API_KEY);
 
 function replyAddress(): string {
   return process.env.REPLY_TO || env("FROM_EMAIL");
@@ -26,11 +26,11 @@ export async function sendPitch(d: Draft): Promise<string> {
     subject: d.subject,
     text: d.body,
   });
-  if (error) throw new Error(error.message);
+  if (error) throw new Error(`resend: ${error.message}`);
   return data!.id;
 }
 
-// Run report: one email to yourself after every run (what was sent, what failed, why things were skipped).
+// Run report: one email to yourself after every run.
 export async function sendReport(subject: string, text: string): Promise<void> {
   const { error } = await resend.emails.send({
     from: `${env("SENDER_NAME")} <${env("FROM_EMAIL")}>`,
