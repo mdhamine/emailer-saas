@@ -80,7 +80,9 @@ export async function GET(req: Request): Promise<Response> {
   try {
     const runStart = Date.now();
     const window = dayWindow(date);
-    const launches = await fetchLaunches(window, Number(process.env.LAUNCH_COUNT ?? 400));
+const fetched = await fetchLaunches(window, Number(process.env.LAUNCH_COUNT ?? 400));
+// Lowest votes first
+const launches = [...fetched].sort((a, b) => (a.votesCount ?? 0) - (b.votesCount ?? 0));
 
     // Launches are sorted by votes and we only send MAX_PER_RUN, so once enough drafts are ready
     // there is no point preparing the rest. The +5 margin covers in-run duplicates and failed claims.
