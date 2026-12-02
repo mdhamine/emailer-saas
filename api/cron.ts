@@ -8,10 +8,10 @@ import { isBlocked, isAllowedTld, sleep } from "../lib/util";
 import { alreadyEmailed, claim, release } from "../lib/dedupe";
 
 const MIN_FIT = Number(process.env.MIN_FIT ?? 7);
-const MAX_PER_RUN = Number(process.env.MAX_PER_RUN ?? 15);
+const MAX_PER_RUN = Number(process.env.MAX_PER_RUN ?? 20);
 
 // Vercel kills the function at 300s with NO report and NO emails. These budgets keep every run inside that.
-const PREPARE_BUDGET_MS = Number(process.env.PREPARE_BUDGET_MS ?? 140_000); // stop STARTING new launches after this
+const PREPARE_BUDGET_MS = Number(process.env.PREPARE_BUDGET_MS ?? 200_000); // stop STARTING new launches after this
 const PER_LAUNCH_MS = Number(process.env.PER_LAUNCH_MS ?? 75_000); // give up on a single launch after this
 const SEND_DEADLINE_MS = Number(process.env.SEND_DEADLINE_MS ?? 270_000); // stop sending after this
 
@@ -80,7 +80,7 @@ export async function GET(req: Request): Promise<Response> {
   try {
     const runStart = Date.now();
     const window = dayWindow(date);
-const fetched = await fetchLaunches(window, Number(process.env.LAUNCH_COUNT ?? 400));
+const fetched = await fetchLaunches(window, Number(process.env.LAUNCH_COUNT ?? 500));
 // Lowest votes first
 const launches = [...fetched].sort((a, b) => (a.votesCount ?? 0) - (b.votesCount ?? 0));
 
