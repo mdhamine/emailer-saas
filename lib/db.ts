@@ -22,7 +22,7 @@ export type SentDoc = { _id?: unknown; key: string; email: string; launchId: str
 const g = globalThis as unknown as { _mongo?: Promise<MongoClient>; _indexes?: Promise<unknown> };
 
 async function db() {
-  g._mongo ??= new MongoClient(env("MONGODB_URI")).connect();
+  g._mongo ??= new MongoClient(process.env.MONGODB_URI ?? env("MONGODB_URL")).connect();
   const client = await g._mongo;
   const d = client.db(process.env.MONGODB_DB ?? "ph_outreach");
   g._indexes ??= Promise.all([
