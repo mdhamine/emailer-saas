@@ -1,4 +1,12 @@
 {
-  "crons": [{ "path": "/api/cron", "schedule": "0 6 * * *" }],
-  "functions": { "api/cron.ts": { "maxDuration": 300 } }
+  "crons": [
+    { "path": "/api/cron-resend", "schedule": "0 14 * * *" },
+    { "path": "/api/cron-brevo", "schedule": "30 14 * * *" },
+    { "path": "/api/cron-mailjet", "schedule": "0 15 * * *" }
+  ],
+  "functions": {
+    "api/cron-resend.ts": { "maxDuration": 300 },
+    "api/cron-brevo.ts": { "maxDuration": 300 },
+    "api/cron-mailjet.ts": { "maxDuration": 300 }
+  }
 }
