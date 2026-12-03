@@ -14,7 +14,7 @@ export async function GET(req: Request): Promise<Response> {
     const window = dayWindow(date);
     const day = window.start.slice(0, 10);
     const listDate = new Date().toISOString().slice(0, 10); // today's list
-    const list = await fetchLaunches(window, Number(process.env.LAUNCH_COUNT ?? 500));
+    const list = await fetchLaunches(window, Number(process.env.LAUNCH_COUNT ?? 1000));
 
     let inserted = 0;
     if (list.length) {
