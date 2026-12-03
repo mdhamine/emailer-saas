@@ -1,7 +1,11 @@
 {
   "crons": [
-    { "path": "/api/fetch", "schedule": "0 1 * * *" },
-    { "path": "/api/cron", "schedule": "0 14 * * *" }
+    { "path": "/api/fetch", "schedule": "15 0 * * *" },
+    { "path": "/api/cron", "schedule": "0 1 * * *" },
+    { "path": "/api/cron", "schedule": "15 1 * * *" },
+    { "path": "/api/cron", "schedule": "30 1 * * *" },
+    { "path": "/api/cron", "schedule": "45 1 * * *" },
+    { "path": "/api/cron", "schedule": "0 2 * * *" }
   ],
   "functions": {
     "api/cron.ts": { "maxDuration": 300 },
