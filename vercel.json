@@ -1,21 +1,22 @@
 {
   "crons": [
-   { "path": "/api/fetch", "schedule": "25 23 * * *" },
-  
-  { "path": "/api/cron", "schedule": "25 10 * * *" },
-  { "path": "/api/cron", "schedule": "28 10 * * *" },
-  { "path": "/api/cron", "schedule": "31 10 * * *" },
-  { "path": "/api/cron", "schedule": "34 10 * * *" },
-  { "path": "/api/cron", "schedule": "37 10 * * *" },
-  { "path": "/api/cron", "schedule": "40 10 * * *" },
-  { "path": "/api/cron", "schedule": "43 10 * * *" },
-  { "path": "/api/cron", "schedule": "47 10 * * *" },
-  { "path": "/api/cron", "schedule": "50 10 * * *" },
-  { "path": "/api/cron", "schedule": "55 10 * * *" },
+    { "path": "/api/fetch", "schedule": "25 23 * * *" },
+
+    { "path": "/api/cron", "schedule": "25 10 * * *" },
+    { "path": "/api/cron", "schedule": "28 10 * * *" },
+    { "path": "/api/cron", "schedule": "31 10 * * *" },
+    { "path": "/api/cron", "schedule": "34 10 * * *" },
+    { "path": "/api/cron", "schedule": "37 10 * * *" },
+    { "path": "/api/cron", "schedule": "40 10 * * *" },
+    { "path": "/api/cron", "schedule": "43 10 * * *" },
+    { "path": "/api/cron", "schedule": "47 10 * * *" },
+    { "path": "/api/cron", "schedule": "50 10 * * *" },
+    { "path": "/api/cron", "schedule": "55 10 * * *" },
     { "path": "/api/cron", "schedule": "59 10 * * *" }
   ],
   "functions": {
     "api/cron.ts": { "maxDuration": 300 },
-    "api/fetch.ts": { "maxDuration": 120 }
+    "api/fetch.ts": { "maxDuration": 120 },
+    "api/fetch-tweet.ts": { "maxDuration": 120 }
   }
 }
