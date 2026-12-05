@@ -3,11 +3,12 @@ import type { Launch } from "./producthunt";
 import { env } from "./util";
 
 export type LaunchDoc = Launch & {
-  _id: string; // PH launch id
+  _id: string; // PH launch id, or "tw:<reply id>" for Twitter replies
   day: string; // UTC day the launch happened on, YYYY-MM-DD
   listDate: string; // UTC day it was fetched = the "today's list" the cron works through
   status: "pending" | "processing" | "sent" | "skipped" | "failed";
   fetchedAt: Date;
+  source?: string; // "twitter" for reply-sourced docs, absent for Product Hunt
   lockedAt?: Date;
   site?: string;
   email?: string;
