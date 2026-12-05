@@ -6,6 +6,7 @@
     "node": "22.x"
   },
   "dependencies": {
+    "apify-client": "^2.9.0",
     "mongodb": "^6.10.0",
     "resend": "^4.0.0",
     "tldts": "^7.6.2"
