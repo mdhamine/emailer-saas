@@ -3,7 +3,7 @@ import { getDomain } from "tldts";
 import type { Launch } from "./producthunt";
 
 const ACTOR = process.env.APIFY_ACTOR ?? "xquik/x-reply-scraper";
-const WAIT_SECS = Number(process.env.APIFY_WAIT_SECS ?? 100); // must finish inside the function's maxDuration
+const client = () => new ApifyClient({ token: process.env.APIFY_TOKEN });
 
 // Never the startup's own site: social, app stores, news, Twitter's own link/media hosts.
 const BAD_HOSTS =
@@ -44,15 +44,22 @@ function toReply(item: any): Reply | null {
   return { id, text, urls: [...urls] };
 }
 
-export async function fetchReplies(tweetId: string, max = 200): Promise<Reply[]> {
-  const client = new ApifyClient({ token: process.env.APIFY_TOKEN });
-  const run = await client.actor(ACTOR).call(
-    { startUrls: [{ url: `https://x.com/i/status/${tweetId}` }], maxItems: max },
-    { waitSecs: WAIT_SECS },
-  );
-  if (run.status !== "SUCCEEDED") throw new Error(`Apify run ${run.status} (${run.id}), try a smaller n`);
+/** Starts the Apify run and returns immediately with its id. */
+export async function startReplies(tweetId: string, max: number): Promise<string> {
+  const run = await client()
+    .actor(ACTOR)
+    .start({ startUrls: [{ url: `https://x.com/i/status/${tweetId}` }], maxItems: max });
+  return run.id;
+}
 
-  const { items } = await client.dataset(run.defaultDatasetId).listItems({ limit: max });
+export async function replyRunStatus(runId: string): Promise<{ status: string; datasetId: string }> {
+  const run = await client().run(runId).get();
+  if (!run) throw new Error(`Apify run ${runId} not found`);
+  return { status: run.status, datasetId: run.defaultDatasetId };
+}
+
+export async function readReplies(datasetId: string, tweetId: string, max: number): Promise<Reply[]> {
+  const { items } = await client().dataset(datasetId).listItems({ limit: max });
   const seen = new Map<string, Reply>();
   for (const it of items) {
     const r = toReply(it);
