@@ -1,12 +1,23 @@
-import { fetchReplies, parseTweetId, repliesToLaunches } from "./twitter";
+import { parseTweetId, startReplies, replyRunStatus, readReplies, repliesToLaunches } from "./twitter";
 import { launchesCol, type LaunchDoc } from "./db";
 
-/** Fetch a post's replies, find their sites and queue them as pending for today's list. Safe to re-run. */
-export async function ingestTweet(tweetInput: string, n = 200) {
-  const tweetId = parseTweetId(tweetInput);
-  const max = Math.min(Math.max(n, 1), 1000);
+const clampN = (n: number) => Math.min(Math.max(Number(n) || 200, 1), 1000);
 
-  const replies = await fetchReplies(tweetId, max);
+/** Step 1: start the Apify run. Returns right away. */
+export async function startIngest(tweetInput: string, n = 200) {
+  const tweetId = parseTweetId(tweetInput);
+  const max = clampN(n);
+  const runId = await startReplies(tweetId, max);
+  return { tweetId, runId, n: max };
+}
+
+/** Step 2 (polled): if the run is done, queue its replies as pending for today's list. Safe to call repeatedly. */
+export async function checkIngest(runId: string, tweetId: string, n = 200) {
+  const { status, datasetId } = await replyRunStatus(runId);
+  if (status === "READY" || status === "RUNNING") return { done: false, status };
+  if (status !== "SUCCEEDED") throw new Error(`Apify run ${status} (${runId})`);
+
+  const replies = await readReplies(datasetId, tweetId, clampN(n));
   const launches = repliesToLaunches(replies, tweetId);
 
   const today = new Date().toISOString().slice(0, 10);
@@ -35,5 +46,5 @@ export async function ingestTweet(tweetInput: string, n = 200) {
     );
     inserted = res.upsertedCount;
   }
-  return { tweetId, replies: replies.length, withSite: launches.length, inserted };
+  return { done: true, status, tweetId, replies: replies.length, withSite: launches.length, inserted };
 }
