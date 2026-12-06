@@ -1,6 +1,5 @@
 {
   "crons": [
-    
     { "path": "/api/fetch", "schedule": "25 23 * * *" },
 
     { "path": "/api/cron", "schedule": "25 10 * * *" },
@@ -18,6 +17,6 @@
   "functions": {
     "api/cron.ts": { "maxDuration": 300 },
     "api/fetch.ts": { "maxDuration": 120 },
-    "api/fetch-tweet.ts": { "maxDuration": 120 }
+    "api/add.ts": { "maxDuration": 60 }
   }
 }
