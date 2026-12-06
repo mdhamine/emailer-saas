@@ -46,6 +46,7 @@
 <script>
   const $ = (id) => document.getElementById(id);
   const box = $("status");
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
   function show(kind, summary, data) {
     box.style.display = "block";
@@ -54,22 +55,39 @@
     $("out").textContent = data === undefined ? "" : typeof data === "string" ? data : JSON.stringify(data, null, 2);
   }
 
+  async function json(res) {
+    const text = await res.text();
+    try { return JSON.parse(text); } catch (e) { return text; }
+  }
+
   $("go").onclick = async () => {
     const tweet = $("tweet").value.trim();
     if (!/status\/\d+|^\d{5,}$/.test(tweet)) return show("err", "That doesn't look like a post URL (needs /status/<id>).");
 
     $("go").disabled = true;
-    show("", "Fetching replies... this can take up to ~2 minutes.");
+    show("", "Starting scraper...");
     try {
-      const res = await fetch("/api/add", {
+      const startRes = await fetch("/api/add", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ tweet, n: Number($("n").value) || 200 }),
       });
-      const text = await res.text();
-      let data; try { data = JSON.parse(text); } catch (e) { data = text; }
-      if (!res.ok) return show("err", "Error " + res.status, data);
-      show("ok", `${data.replies} replies, ${data.withSite} with a website, ${data.inserted} new queued.`, data);
+      const started = await json(startRes);
+      if (!startRes.ok) return show("err", "Error " + startRes.status, started);
+
+      const t0 = Date.now();
+      const qs = new URLSearchParams({ run: started.runId, tweet: started.tweetId, n: started.n });
+      while (Date.now() - t0 < 15 * 60 * 1000) {
+        await sleep(4000);
+        const res = await fetch("/api/add?" + qs);
+        const data = await json(res);
+        if (!res.ok) return show("err", "Error " + res.status, data);
+        if (data.done) {
+          return show("ok", `${data.replies} replies, ${data.withSite} with a website, ${data.inserted} new queued.`, data);
+        }
+        show("", `Scraping replies... ${Math.round((Date.now() - t0) / 1000)}s (${data.status})`);
+      }
+      show("err", "Still running after 15 minutes. Check the run in the Apify console, then click again to pick it up.");
     } catch (e) {
       show("err", "Request failed: " + e.message);
     } finally {
