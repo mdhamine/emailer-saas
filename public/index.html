@@ -106,14 +106,11 @@
   };
 
   $("clear").onclick = async () => {
-    const secret = $("secret").value.trim();
-    if (!secret) return show("err", "Enter your cron secret first.");
-    if (!confirm("Delete every document in the launches collection? This can't be undone.")) return;
 
     $("clear").disabled = true;
     show("", "Emptying launches...");
     try {
-      const res = await fetch("/api/clear", { method: "DELETE", headers: { Authorization: "Bearer " + secret } });
+      const res = await fetch("/api/clear", { method: "DELETE"});
       const data = await json(res);
       if (!res.ok) return show("err", "Error " + res.status, data);
       show("ok", `Deleted ${data.deleted} launches.`);
