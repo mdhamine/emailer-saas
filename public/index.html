@@ -111,9 +111,7 @@
 
   $("run").onclick = async () => {
     const secret = $("secret").value.trim();
-    if (!secret) return show("err", "Enter the cron secret first.");
-    if (!confirm("Run the cron now? This sends real emails to the pending launches.")) return;
-
+   
     $("run").disabled = true;
     const t0 = Date.now();
     const tick = () => show("", `Running cron... ${Math.round((Date.now() - t0) / 1000)}s (can take up to 5 minutes)`);
