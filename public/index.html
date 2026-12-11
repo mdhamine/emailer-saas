@@ -20,6 +20,7 @@
     .actions { margin-top:20px; }
     button { padding:10px 18px; font:inherit; border-radius:8px; border:1px solid var(--accent); background:var(--accent); color:var(--accent-fg); cursor:pointer; }
     button:disabled { opacity:.5; cursor:wait; }
+    .actions button + button { margin-left:8px; }
     .danger { margin-top:40px; padding-top:8px; border-top:1px solid var(--line); }
     #clear { background:transparent; color:var(--err); border-color:var(--err); }
     #status { margin-top:24px; padding:14px; border-radius:8px; background:var(--card); border:1px solid var(--line); display:none; }
@@ -45,9 +46,12 @@
   <div id="status"><div id="summary"></div><pre id="out"></pre></div>
 
   <div class="danger">
-    <label for="secret">Cron secret (needed to empty the queue)</label>
+    <label for="secret">Cron secret (needed to run cron)</label>
     <input id="secret" type="password" autocomplete="off" />
-    <div class="actions"><button id="clear">Empty launches</button></div>
+    <div class="actions">
+      <button id="run">Run cron</button>
+      <button id="clear">Empty launches</button>
+    </div>
   </div>
 </main>
 
@@ -102,6 +106,31 @@
       show("err", "Request failed: " + e.message);
     } finally {
       $("go").disabled = false;
+    }
+  };
+
+  $("run").onclick = async () => {
+    const secret = $("secret").value.trim();
+    if (!secret) return show("err", "Enter the cron secret first.");
+    if (!confirm("Run the cron now? This sends real emails to the pending launches.")) return;
+
+    $("run").disabled = true;
+    const t0 = Date.now();
+    const tick = () => show("", `Running cron... ${Math.round((Date.now() - t0) / 1000)}s (can take up to 5 minutes)`);
+    tick();
+    const timer = setInterval(tick, 1000);
+    try {
+      const res = await fetch("/api/cron", { headers: { Authorization: "Bearer " + secret } });
+      const data = await json(res);
+      clearInterval(timer);
+      if (!res.ok) return show("err", "Error " + res.status, data);
+      show("ok", `Sent ${data.sent}, failed ${data.failed}, still pending ${data.pending}.`, data);
+    } catch (e) {
+      clearInterval(timer);
+      show("err", "Request failed: " + e.message);
+    } finally {
+      clearInterval(timer);
+      $("run").disabled = false;
     }
   };
 
