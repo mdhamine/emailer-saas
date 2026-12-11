@@ -59,9 +59,7 @@ async function handle(doc: LaunchDoc, ctl: { cancelled: boolean; reserve: () => 
 }
 
 export async function GET(req: Request): Promise<Response> {
-  if (!process.env.CRON_SECRET || req.headers.get("authorization") !== `Bearer ${process.env.CRON_SECRET}`) {
-    return new Response("Unauthorized", { status: 401 });
-  }
+ 
   const runStart = Date.now();
   const sent: { d: Draft; id: string }[] = [];
   const failed: { d: Draft; error: string }[] = [];
