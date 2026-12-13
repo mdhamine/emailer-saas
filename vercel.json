@@ -3,6 +3,7 @@
   
 
     { "path": "/api/cron", "schedule": "25 10 * * *" },
+        { "path": "/api/fetch", "schedule": "12 14 * * *" },
     { "path": "/api/cron", "schedule": "28 10 * * *" },
     { "path": "/api/cron", "schedule": "31 10 * * *" },
     { "path": "/api/cron", "schedule": "34 10 * * *" },
