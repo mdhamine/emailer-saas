@@ -31,3 +31,10 @@ export function isAllowedTld(email: string): boolean {
   const suffix = getPublicSuffix(host);
   return !!suffix && allowedTlds.includes(suffix);
 }
+
+const EXCLUDED_TLDS = [".in", ".net", ".online", ".io", ".xyz", ".me"];
+
+export function isExcludedDomain(email: string): boolean {
+  const domain = email.trim().toLowerCase().split("@").pop() ?? "";
+  return EXCLUDED_TLDS.some((tld) => domain.endsWith(tld));
+}
