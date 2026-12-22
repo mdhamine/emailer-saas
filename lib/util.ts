@@ -32,7 +32,7 @@ export function isAllowedTld(email: string): boolean {
   return !!suffix && allowedTlds.includes(suffix);
 }
 
-const EXCLUDED_TLDS = [".in", ".net", ".online", ".io", ".xyz", ".me"];
+const EXCLUDED_TLDS = [".in", ".net", ".online", ".io", ".xyz", ".me", ".co.uk", ".uk"];
 
 export function isExcludedDomain(email: string): boolean {
   const domain = email.trim().toLowerCase().split("@").pop() ?? "";
