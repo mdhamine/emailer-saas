@@ -2,7 +2,7 @@ import { findSite, takeSiteNotes } from "../lib/site";
 import { findContact, takeFinderNotes } from "../lib/finder";
 import { writePitch } from "../lib/pitch";
 import { sendPitch, sendReport, type Draft } from "../lib/mail";
-import { isBlocked, sleep } from "../lib/util";
+import { isBlocked, isExcludedDomain, sleep } from "../lib/util";
 import { alreadyEmailed, claim, release } from "../lib/dedupe";
 import { launchesCol, type LaunchDoc } from "../lib/db";
 
@@ -41,6 +41,8 @@ async function handle(doc: LaunchDoc, ctl: { cancelled: boolean; reserve: () => 
 
   if (isBlocked(email)) return { kind: "skip", reason: "blocklisted" };
   if (await alreadyEmailed(email)) return { kind: "skip", reason: "already_emailed" };
+  // Twitter/Reddit only (Product Hunt docs have no source)
+  if (doc.source && isExcludedDomain(email)) return { kind: "skip", reason: "excluded_tld" };
   const pitch = await writePitch(doc, contact.text);
   if (pitch.fit_score < MIN_FIT) return { kind: "skip", reason: "low_fit" };
 
@@ -59,7 +61,10 @@ async function handle(doc: LaunchDoc, ctl: { cancelled: boolean; reserve: () => 
 }
 
 export async function GET(req: Request): Promise<Response> {
- 
+  if (!process.env.CRON_SECRET || req.headers.get("authorization") !== `Bearer ${process.env.CRON_SECRET}`) {
+    return new Response("Unauthorized", { status: 401 });
+  }
+
   const runStart = Date.now();
   const sent: { d: Draft; id: string }[] = [];
   const failed: { d: Draft; error: string }[] = [];
