@@ -1,21 +1,19 @@
 import { ApifyClient } from "apify-client";
 import { getDomain } from "tldts";
 import type { Launch } from "./producthunt";
+import { mapPool } from "./pool";
 
-const ACTOR = process.env.APIFY_ACTOR ?? "xquik/x-reply-scraper";
+// https://apify.com/clappi/x-twitter-comments-scraper
+const ACTOR = process.env.APIFY_ACTOR ?? "clappi/x-twitter-comments-scraper";
 const client = () => new ApifyClient({ token: process.env.APIFY_TOKEN });
 
 // Never the startup's own site: social, app stores, news, Twitter's own link/media hosts.
 const BAD_HOSTS =
   /(^|\.)(t\.co|twimg\.com|pic\.x\.com|pic\.twitter\.com|producthunt\.com|twitter\.com|x\.com|linkedin\.com|facebook\.com|instagram\.com|youtube\.com|youtu\.be|tiktok\.com|github\.com|apps\.apple\.com|play\.google\.com|medium\.com|wikipedia\.org|reddit\.com|crunchbase\.com|g2\.com|alternativeto\.net|techcrunch\.com|news\.ycombinator\.com)$/i;
 
-const usableUrl = (u: string) => {
-  try {
-    return !BAD_HOSTS.test(new URL(u).hostname);
-  } catch {
-    return false;
-  }
-};
+// Full URLs, plus bare domains ("check out mytool.io").
+const LINK_RE =
+  /https?:\/\/[^\s"'()<>\[\]]+|(?<![@\w.\/-])(?:[a-z0-9-]+\.)+(?:com|io|ai|app|co|dev|so|xyz|org|me|sh)(?![\w-]|\.\w)(?:\/[^\s"'()<>\[\]]*)?/gi;
 
 export function parseTweetId(input: string): string {
   const m = input.match(/status\/(\d+)/) ?? input.match(/^(\d{5,})$/);
@@ -25,30 +23,44 @@ export function parseTweetId(input: string): string {
 
 type Reply = { id: string; text: string; urls: string[] };
 
-// The actor's output schema isn't known here, so read each dataset item generically:
-// id + text for the reply, and every usable http(s) string anywhere in the item as a candidate site
-// (reply text, link entities, the author's profile website, ...).
-function toReply(item: any): Reply | null {
-  const id = String(item.id ?? item.id_str ?? item.tweetId ?? item.rest_id ?? "");
-  const text = String(item.text ?? item.full_text ?? item.fullText ?? "");
+// Links in tweet text are often t.co short links: read where they point.
+async function expand(url: string): Promise<string> {
+  if (!/^https?:\/\/t\.co\//i.test(url)) return url;
+  try {
+    const r = await fetch(url, { redirect: "manual", signal: AbortSignal.timeout(5000) });
+    return r.headers.get("location") ?? url;
+  } catch {
+    return url;
+  }
+}
+
+async function toReply(item: any): Promise<Reply | null> {
+  const id = String(item.comment_id ?? "");
+  const text = String(item.text ?? "");
   if (!/^\d+$/.test(id)) return null;
 
-  const urls = new Set<string>();
-  const grab = (n: any) => {
-    if (typeof n === "string") {
-      for (const m of n.matchAll(/https?:\/\/[^\s"')<>]+/gi)) if (usableUrl(m[0])) urls.add(m[0]);
-    } else if (Array.isArray(n)) n.forEach(grab);
-    else if (n && typeof n === "object") Object.values(n).forEach(grab);
-  };
-  grab(item);
-  return { id, text, urls: [...urls] };
+  const links = (text.match(LINK_RE) ?? []).map((m) => {
+    const raw = m.replace(/[.,!?:;…]+$/, "");
+    return /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
+  });
+  const urls = (await Promise.all(links.map(expand))).filter((u) => {
+    try {
+      return !BAD_HOSTS.test(new URL(u).hostname);
+    } catch {
+      return false;
+    }
+  });
+  return { id, text, urls };
 }
 
 /** Starts the Apify run and returns immediately with its id. */
 export async function startReplies(tweetId: string, max: number): Promise<string> {
   const run = await client()
     .actor(ACTOR)
-    .start({ startUrls: [{ url: `https://x.com/i/status/${tweetId}` }], maxItems: max });
+    .start(
+      { postUrls: [`https://x.com/i/status/${tweetId}`], maxCommentsPerPost: max },
+      { timeout: 900 }, // the actor's default is 300s; the web page polls for up to 15 min
+    );
   return run.id;
 }
 
@@ -61,8 +73,9 @@ export async function replyRunStatus(runId: string): Promise<{ status: string; d
 export async function readReplies(datasetId: string, tweetId: string, max: number): Promise<Reply[]> {
   const { items } = await client().dataset(datasetId).listItems({ limit: max });
   const seen = new Map<string, Reply>();
-  for (const it of items) {
-    const r = toReply(it);
+  for (const res of await mapPool(items, 10, toReply)) {
+    if (!res.ok) continue;
+    const r = res.value;
     if (r && r.id !== tweetId && !seen.has(r.id)) seen.set(r.id, r);
   }
   console.log(`apify: ${items.length} items -> ${seen.size} replies for ${tweetId}`);
@@ -83,7 +96,8 @@ export function repliesToLaunches(replies: Reply[], tweetId: string): Launch[] {
       } catch {
         continue;
       }
-      const root = getDomain(host) ?? host;
+      // allowPrivateDomains: foo.vercel.app and bar.vercel.app are different startups
+      const root = getDomain(host, { allowPrivateDomains: true }) ?? host;
       if (seenDomains.has(root)) continue;
       seenDomains.add(root);
       const brand = root.split(".")[0];
