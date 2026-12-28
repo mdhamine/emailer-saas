@@ -2,7 +2,7 @@ import { findSite, takeSiteNotes } from "../lib/site";
 import { findContact, takeFinderNotes } from "../lib/finder";
 import { writePitch } from "../lib/pitch";
 import { sendPitch, sendReport, type Draft } from "../lib/mail";
-import { isBlocked, isExcludedDomain, sleep } from "../lib/util";
+import { isBlocked, isExcludedDomain, isExcludedFreeMail, sleep } from "../lib/util";
 import { alreadyEmailed, claim, release } from "../lib/dedupe";
 import { launchesCol, type LaunchDoc } from "../lib/db";
 
@@ -41,6 +41,7 @@ async function handle(doc: LaunchDoc, ctl: { cancelled: boolean; reserve: () => 
 
   if (isBlocked(email)) return { kind: "skip", reason: "blocklisted" };
   if (await alreadyEmailed(email)) return { kind: "skip", reason: "already_emailed" };
+  if (isExcludedFreeMail(email, site)) return { kind: "skip", reason: "free_mail" };
   // Twitter/Reddit only (Product Hunt docs have no source)
   if (doc.source && isExcludedDomain(email)) return { kind: "skip", reason: "excluded_tld" };
   const pitch = await writePitch(doc, contact.text);
