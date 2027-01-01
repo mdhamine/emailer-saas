@@ -10,7 +10,7 @@ const PREVIOUSLY_EMAILED = new Set([
   "rankthesearch.com", "roadcube.com", "stacktrace.ai", "overads.io",
 ]);
 
-function keyFor(email: string): string | null {
+export function keyFor(email: string): string | null {
   const e = email.trim().toLowerCase();
   const domain = getDomain(e.split("@").pop() ?? "");
   if (!domain) return null;

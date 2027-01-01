@@ -21,6 +21,13 @@ red.
 - **Bounces/complaints:** check the Resend dashboard and add offenders to `BLOCKLIST`.
 - **Send history:** only in Vercel function logs and the Resend dashboard.
 
+## Auto-reply to a yes
+`/api/replies` runs every 2 hours. It reads the inbox in `IMAP_*` (read-only), finds replies to your pitches by subject, and sends the text in `lib/followup.ts` to people who answered yes. Every new reply is listed in an email to `OWNER_EMAIL`.
+- While `FOLLOWUP_BODY` is empty or `DRY_RUN=true`, nothing is sent and the email shows what would have been.
+- Each company gets the follow-up once. Messages you already answered yourself and automatic replies are skipped.
+- Unclear replies are never answered automatically. They are in the report for you to answer.
+- The schedule uses 12 daily crons because Vercel Hobby rejects crons that run more than once a day. On Pro you can replace them with one, such as `*/10 * * * *`.
+
 ## Caveats
 - Don't trigger the endpoint manually in live mode for the same day twice: it will email the same people again.
 - If the same founder launches again on a later day, they can be pitched again (nothing remembers). Use BLOCKLIST for people you've already contacted if that matters.

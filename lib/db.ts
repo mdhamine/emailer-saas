@@ -18,7 +18,18 @@ export type LaunchDoc = Launch & {
   sentAt?: Date;
 };
 
-export type SentDoc = { _id?: unknown; key: string; email: string; provider: Provider; launchId: string; at: Date };
+export type SentDoc = { _id?: unknown; key: string; email: string; provider: Provider; launchId: string; at: Date; followupAt?: Date };
+
+export type ReplyStatus = "processing" | "sent" | "preview" | "no" | "unclear" | "already_sent" | "blocked" | "failed" | "unconfirmed";
+export type ReplyDoc = {
+  _id: string; // Message-ID of the incoming email
+  from: string;
+  launchId: string;
+  status: ReplyStatus;
+  attempts: number;
+  at: Date;
+  detail?: string;
+};
 
 // Serverless: reuse one connection across warm invocations.
 const g = globalThis as unknown as { _mongo?: Promise<MongoClient>; _indexes?: Promise<unknown> };
@@ -40,4 +51,7 @@ export async function launchesCol(): Promise<Collection<LaunchDoc>> {
 }
 export async function sentCol(): Promise<Collection<SentDoc>> {
   return (await db()).collection<SentDoc>("sent");
+}
+export async function repliesCol(): Promise<Collection<ReplyDoc>> {
+  return (await db()).collection<ReplyDoc>("replies");
 }

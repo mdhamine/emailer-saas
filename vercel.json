@@ -3,10 +3,23 @@
     { "path": "/api/fetch", "schedule": "0 1 * * *" },
     { "path": "/api/send?provider=resend", "schedule": "0 14 * * *" },
     { "path": "/api/send?provider=brevo", "schedule": "30 14 * * *" },
-    { "path": "/api/send?provider=mailjet", "schedule": "0 15 * * *" }
+    { "path": "/api/send?provider=mailjet", "schedule": "0 15 * * *" },
+    { "path": "/api/replies?slot=0", "schedule": "0 0 * * *" },
+    { "path": "/api/replies?slot=2", "schedule": "0 2 * * *" },
+    { "path": "/api/replies?slot=4", "schedule": "0 4 * * *" },
+    { "path": "/api/replies?slot=6", "schedule": "0 6 * * *" },
+    { "path": "/api/replies?slot=8", "schedule": "0 8 * * *" },
+    { "path": "/api/replies?slot=10", "schedule": "0 10 * * *" },
+    { "path": "/api/replies?slot=12", "schedule": "0 12 * * *" },
+    { "path": "/api/replies?slot=14", "schedule": "0 14 * * *" },
+    { "path": "/api/replies?slot=16", "schedule": "0 16 * * *" },
+    { "path": "/api/replies?slot=18", "schedule": "0 18 * * *" },
+    { "path": "/api/replies?slot=20", "schedule": "0 20 * * *" },
+    { "path": "/api/replies?slot=22", "schedule": "0 22 * * *" }
   ],
   "functions": {
     "api/send.ts": { "maxDuration": 300 },
-    "api/fetch.ts": { "maxDuration": 120 }
+    "api/fetch.ts": { "maxDuration": 120 },
+    "api/replies.ts": { "maxDuration": 300 }
   }
 }

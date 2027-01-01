@@ -25,6 +25,13 @@ function replyAddress(p: Provider): string {
   return process.env.REPLY_TO || fromFor(p);
 }
 
+// Every address we send from or receive at, so our own messages are never treated as a reply.
+export function ownAddresses(): string[] {
+  return [...PROVIDERS.map((p) => process.env[`FROM_EMAIL_${p.toUpperCase()}`]), process.env.FROM_EMAIL, process.env.REPLY_TO, process.env.IMAP_USER]
+    .filter((a): a is string => !!a)
+    .map((a) => a.trim().toLowerCase());
+}
+
 async function mustOk(r: Response, name: string): Promise<any> {
   const text = await r.text();
   if (!r.ok) throw new Error(`${name} ${r.status}: ${text.slice(0, 200)}`);
@@ -35,15 +42,28 @@ async function mustOk(r: Response, name: string): Promise<any> {
   }
 }
 
-export async function sendPitch(d: Draft, provider: Provider): Promise<string> {
+export type OutgoingEmail = {
+  to: string;
+  subject: string;
+  text: string;
+  headers?: Record<string, string>; // e.g. In-Reply-To, so the email lands in the same thread
+  idempotencyKey?: string; // Resend only: the same key is never sent twice within 24h
+};
+
+export function sendPitch(d: Draft, provider: Provider): Promise<string> {
+  return sendEmail({ to: d.to, subject: d.subject, text: d.body }, provider);
+}
+
+export async function sendEmail(m: OutgoingEmail, provider: Provider): Promise<string> {
   const from = fromFor(provider);
   const name = env("SENDER_NAME");
   const replyTo = replyAddress(provider);
 
   if (provider === "resend") {
-    const { data, error } = await resend.emails.send({
-      from: `${name} <${from}>`, to: d.to, replyTo, subject: d.subject, text: d.body,
-    });
+    const { data, error } = await resend.emails.send(
+      { from: `${name} <${from}>`, to: m.to, replyTo, subject: m.subject, text: m.text, headers: m.headers },
+      m.idempotencyKey ? { idempotencyKey: m.idempotencyKey } : undefined,
+    );
     if (error) throw new Error(`resend: ${error.message}`);
     return data!.id;
   }
@@ -55,10 +75,11 @@ export async function sendPitch(d: Draft, provider: Provider): Promise<string> {
         headers: { "api-key": env("BREVO_API_KEY"), "content-type": "application/json", accept: "application/json" },
         body: JSON.stringify({
           sender: { name, email: from },
-          to: [{ email: d.to }],
+          to: [{ email: m.to }],
           replyTo: { email: replyTo },
-          subject: d.subject,
-          textContent: d.body,
+          subject: m.subject,
+          textContent: m.text,
+          ...(m.headers ? { headers: m.headers } : {}),
         }),
         signal: AbortSignal.timeout(15000),
       }),
@@ -76,10 +97,11 @@ export async function sendPitch(d: Draft, provider: Provider): Promise<string> {
         Messages: [
           {
             From: { Email: from, Name: name },
-            To: [{ Email: d.to }],
+            To: [{ Email: m.to }],
             ReplyTo: { Email: replyTo },
-            Subject: d.subject,
-            TextPart: d.body,
+            Subject: m.subject,
+            TextPart: m.text,
+            ...(m.headers ? { Headers: m.headers } : {}),
           },
         ],
       }),
@@ -87,9 +109,9 @@ export async function sendPitch(d: Draft, provider: Provider): Promise<string> {
     }),
     "mailjet",
   );
-  const m = j.Messages?.[0];
-  if (m?.Status && m.Status !== "success") throw new Error(`mailjet: ${JSON.stringify(m.Errors ?? m).slice(0, 200)}`);
-  return String(m?.To?.[0]?.MessageID ?? "");
+  const r = j.Messages?.[0];
+  if (r?.Status && r.Status !== "success") throw new Error(`mailjet: ${JSON.stringify(r.Errors ?? r).slice(0, 200)}`);
+  return String(r?.To?.[0]?.MessageID ?? "");
 }
 
 // Run report to the owner, always through Resend.
