@@ -13,7 +13,8 @@ export async function GET(req: Request): Promise<Response> {
     const date = new URL(req.url).searchParams.get("date") ?? undefined;
     const window = dayWindow(date);
     const day = window.start.slice(0, 10);
-    const list = await fetchLaunches(window, Number(process.env.LAUNCH_COUNT ?? 500));
+    const listDate = new Date().toISOString().slice(0, 10); // today's list
+    const list = await fetchLaunches(window, Number(process.env.LAUNCH_COUNT ?? 1000));
 
     let inserted = 0;
     if (list.length) {
@@ -23,7 +24,7 @@ export async function GET(req: Request): Promise<Response> {
           updateOne: {
             filter: { _id: l.id },
             update: {
-              $setOnInsert: { ...l, _id: l.id, day, status: "pending", fetchedAt: new Date() } as LaunchDoc,
+              $setOnInsert: { ...l, _id: l.id, day, listDate, status: "pending", fetchedAt: new Date() } as LaunchDoc,
             },
             upsert: true,
           },
@@ -32,7 +33,7 @@ export async function GET(req: Request): Promise<Response> {
       );
       inserted = res.upsertedCount;
     }
-    return Response.json({ day, fetched: list.length, inserted });
+    return Response.json({ listDate, day, fetched: list.length, inserted });
   } catch (e) {
     console.error("fetch failed:", (e as Error).message);
     return Response.json({ error: (e as Error).message }, { status: 500 });

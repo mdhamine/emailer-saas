@@ -1,5 +1,5 @@
 import { getDomain } from "tldts";
-import { sentCol, type Provider } from "./db";
+import { sentCol } from "./db";
 
 // Free-mail providers: dedupe by exact address, since the domain says nothing about the company.
 const FREE = new Set(["gmail.com", "outlook.com", "yahoo.com", "hotmail.com", "icloud.com", "proton.me", "protonmail.com"]);
@@ -30,12 +30,12 @@ export async function alreadyEmailed(email: string): Promise<boolean> {
 }
 
 // Atomic reservation via the unique index on `key`. True only for the first caller, ever.
-export async function claim(email: string, provider: Provider, launchId: string): Promise<boolean> {
+export async function claim(email: string, launchId: string): Promise<boolean> {
   if (isHardcoded(email)) return false;
   const key = keyFor(email);
   if (!key) return false;
   try {
-    await (await sentCol()).insertOne({ key, email: email.toLowerCase(), provider, launchId, at: new Date() });
+    await (await sentCol()).insertOne({ key, email: email.toLowerCase(), launchId, at: new Date() });
     return true;
   } catch (e) {
     if ((e as { code?: number }).code === 11000) return false;

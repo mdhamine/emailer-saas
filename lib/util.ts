@@ -31,3 +31,20 @@ export function isAllowedTld(email: string): boolean {
   const suffix = getPublicSuffix(host);
   return !!suffix && allowedTlds.includes(suffix);
 }
+
+const EXCLUDED_TLDS = [".in", ".net", ".online", ".io", ".xyz", ".me", ".co.uk", ".uk"];
+
+export function isExcludedDomain(email: string): boolean {
+  const domain = email.trim().toLowerCase().split("@").pop() ?? "";
+  return EXCLUDED_TLDS.some((tld) => domain.endsWith(tld));
+}
+
+// Skip gmail/outlook addresses unless the startup's own site is a .ai domain.
+export function isExcludedFreeMail(email: string, site: string): boolean {
+  if (!/@(gmail|outlook)\.com$/i.test(email.trim())) return false;
+  try {
+    return !new URL(site).hostname.toLowerCase().endsWith(".ai");
+  } catch {
+    return true; // unreadable site URL: don't send
+  }
+}
