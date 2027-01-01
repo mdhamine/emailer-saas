@@ -5,7 +5,7 @@ import { beforeEach, test } from "node:test";
 
 const SECRET = Buffer.from("test-secret-test-secret").toString("base64");
 Object.assign(process.env, {
-  RESEND_API_KEY: "re_test", RESEND_WEBHOOK_SECRET: `whsec_${SECRET}`, GROQ_API_KEY: "g", FOLLOWUP_TEMPLATE: "Hi!\\nHere it is.",
+  RESEND_API_KEY: "re_test", RESEND_WEBHOOK_SECRET: `whsec_${SECRET}`, GROQ_API_KEY: "g",
   FROM_EMAIL: "me@own.com", REPLY_TO: "me@in.own.com", OWNER_EMAIL: "owner@own.com", SENDER_NAME: "Me",
 });
 
@@ -14,6 +14,7 @@ let mails: any[];
 let verdict: string;
 let incoming: any;
 let sendFails: boolean;
+let launch: any;
 
 const sent = {
   findOne: async (q: any) => (q.email === thread.email || q.key === thread.key ? structuredClone(thread) : null),
@@ -29,7 +30,7 @@ const sent = {
     return { modifiedCount: 1 };
   },
 };
-Object.assign(globalThis, { _mongo: Promise.resolve({ db: () => ({ collection: () => sent }) }), _indexes: Promise.resolve() });
+Object.assign(globalThis, { _mongo: Promise.resolve({ db: () => ({ collection: (n: string) => (n === "launches" ? { findOne: async () => launch } : sent) }) }), _indexes: Promise.resolve() });
 
 globalThis.fetch = (async (url: any, init: any) => {
   const u = String(url);
@@ -52,19 +53,34 @@ async function reply(id: string, text: string, answer: string, from = "Jo <jo@ac
   return { status: res.status, result: (await res.json()).result };
 }
 
+const FOLLOWUP = (name: string) =>
+  `Thanks for getting back to me! I do security testing for newly launched startups. Would you be open to me taking a look at ${name}, and do you offer a bug bounty for verified issues?\n\nAksel`;
+
 beforeEach(() => {
   thread = { _id: 1, key: "domain:acme.com", email: "hello@acme.com", launchId: "1" };
   mails = [];
   sendFails = false;
+  launch = { _id: "1", name: "Acme" };
+  delete process.env.FOLLOWUP_TEMPLATE;
 });
 
 test("a yes gets the predefined email once, in the same thread", async () => {
   assert.deepEqual(await reply("a", "Yep, that's me", "yes"), { status: 200, result: "followed_up" });
   assert.equal(mails.length, 1);
   const m = mails[0];
-  assert.deepEqual([m.to, m.subject, m.text, m.headers["In-Reply-To"]], ["jo@acme.com", "Re: Acme inquiry", "Hi!\nHere it is.", "<a@acme>"]);
+  assert.deepEqual([m.to, m.subject, m.text, m.headers["In-Reply-To"]], ["jo@acme.com", "Re: Acme inquiry", FOLLOWUP("Acme"), "<a@acme>"]);
   assert.equal((await reply("a", "Yep, that's me", "yes")).result, "duplicate");
   assert.equal(mails.length, 1);
+});
+
+test("the name survives an emptied launch list, and FOLLOWUP_TEMPLATE overrides the text", async () => {
+  launch = null;
+  await reply("a", "yes", "yes");
+  assert.equal(mails[0].text, FOLLOWUP("Acme"));
+  thread = { _id: 1, key: "domain:acme.com", email: "hello@acme.com", launchId: "1" };
+  process.env.FOLLOWUP_TEMPLATE = "Hi {name}!\\nBye";
+  await reply("b", "yes", "yes");
+  assert.equal(mails[1].text, "Hi Acme!\nBye");
 });
 
 test("any other answer goes to the owner, and a later yes still gets the email", async () => {

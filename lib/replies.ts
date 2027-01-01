@@ -1,12 +1,17 @@
 import { Resend } from "resend";
 import type { Collection } from "mongodb";
 import { getDomain } from "tldts";
-import { sentCol, type SentDoc } from "./db";
+import { launchesCol, sentCol, type SentDoc } from "./db";
 import { keyFor } from "./dedupe";
 import { env } from "./util";
 
+// The predefined email for a yes. {name} becomes the startup's name. FOLLOWUP_TEMPLATE overrides it when set.
+const DEFAULT_FOLLOWUP = `Thanks for getting back to me! I do security testing for newly launched startups. Would you be open to me taking a look at {name}, and do you offer a bug bounty for verified issues?
+
+Aksel`;
+
 // Conversation state is kept on the `sent` document:
-//   (no stage) -> a yes to the pitch: send FOLLOWUP_TEMPLATE -> "followed_up" -> later replies: classify, notify only on yes -> "done"
+//   (no stage) -> a yes to the pitch: send the predefined email -> "followed_up" -> later replies: classify, notify only on yes -> "done"
 //   Any other first reply is passed on to OWNER_EMAIL and the thread stays open, so a later yes still gets the follow-up.
 type Thread = Omit<SentDoc, "_id"> & { _id?: any; stage?: "followed_up" | "done"; verdict?: string; seen?: string[] };
 
@@ -82,6 +87,12 @@ async function findThread(from: string): Promise<Thread | null> {
   return key ? col.findOne({ key }) : null;
 }
 
+// "Empty launches" on the admin page deletes the launch, so fall back to the name in our own subject line.
+async function startupName(t: Thread, subject: string): Promise<string> {
+  const launch = await (await launchesCol()).findOne({ _id: t.launchId });
+  return launch?.name.trim() || subject.match(/^(?:\s*\w{2,3}:)*\s*(.+) inquiry\s*$/i)?.[1] || "your product";
+}
+
 export async function handleReply(m: Incoming): Promise<string> {
   const own = [process.env.OWNER_EMAIL, process.env.FROM_EMAIL].map((e) => e?.toLowerCase());
   if (own.includes(m.from) || isAutomated(m)) return "ignored";
@@ -123,7 +134,8 @@ export async function handleReply(m: Incoming): Promise<string> {
     );
     if (intent === "optout") return advance("done", "optout", async () => {});
     if (intent === "other") return advance(undefined, "other", () => notifyOwner("REPLY", m));
-    const template = env("FOLLOWUP_TEMPLATE").replace(/\\n/g, "\n");
+    const name = await startupName(t, m.subject);
+    const template = (process.env.FOLLOWUP_TEMPLATE || DEFAULT_FOLLOWUP).replace(/\\n/g, "\n").replaceAll("{name}", () => name);
     const subject = /^re:/i.test(m.subject) ? m.subject : `Re: ${m.subject}`;
     return advance("followed_up", undefined, () =>
       send(m.from, subject, template, `followup-${m.id}`, {
