@@ -1,12 +1,18 @@
 import { Resend } from "resend";
 import type { Collection } from "mongodb";
 import { getDomain } from "tldts";
-import { sentCol, type SentDoc } from "./db";
+import { launchesCol, sentCol, type SentDoc } from "./db";
 import { keyFor } from "./dedupe";
 import { env } from "./util";
 
+// The predefined email for a yes. {name} becomes the startup's name. FOLLOWUP_TEMPLATE overrides it when set.
+const DEFAULT_FOLLOWUP = `Thanks for getting back to me! I do security testing for newly launched startups. Would you be open to me taking a look at {name}, and do you offer a bug bounty for verified issues?
+
+Aksel`;
+
 // Conversation state is kept on the `sent` document:
-//   (no stage) -> first reply: send FOLLOWUP_TEMPLATE -> "followed_up" -> later replies: classify, notify only on yes -> "done"
+//   (no stage) -> a yes to the pitch: send the predefined email -> "followed_up" -> later replies: classify, notify only on yes -> "done"
+//   Any other first reply is passed on to OWNER_EMAIL and the thread stays open, so a later yes still gets the follow-up.
 type Thread = Omit<SentDoc, "_id"> & { _id?: any; stage?: "followed_up" | "done"; verdict?: string; seen?: string[] };
 
 export type Incoming = { id: string; from: string; subject: string; messageId: string; text: string; headers: Record<string, string> };
@@ -66,8 +72,8 @@ async function send(to: string, subject: string, text: string, key: string, extr
   if (error) throw new Error(`resend: ${error.message}`);
 }
 
-function notifyProspect(m: Incoming) {
-  return send(env("OWNER_EMAIL"), `[PROSPECT] ${m.from}: ${m.subject}`, `From: ${m.from}\n\n${m.text.slice(0, 5000)}`, `notify-${m.id}`, {
+function notifyOwner(label: "PROSPECT" | "REPLY", m: Incoming) {
+  return send(env("OWNER_EMAIL"), `[${label}] ${m.from}: ${m.subject}`, `From: ${m.from}\n\n${m.text.slice(0, 5000)}`, `notify-${m.id}`, {
     replyTo: m.from, // hitting Reply writes straight to the person
   });
 }
@@ -79,6 +85,12 @@ async function findThread(from: string): Promise<Thread | null> {
   // a colleague at the same company may answer, e.g. you wrote to hello@ and jane@ replies
   const key = getDomain(from.split("@")[1] ?? "") ? keyFor(from) : null;
   return key ? col.findOne({ key }) : null;
+}
+
+// "Empty launches" on the admin page deletes the launch, so fall back to the name in our own subject line.
+async function startupName(t: Thread, subject: string): Promise<string> {
+  const launch = await (await launchesCol()).findOne({ _id: t.launchId });
+  return launch?.name.trim() || subject.match(/^(?:\s*\w{2,3}:)*\s*(.+) inquiry\s*$/i)?.[1] || "your product";
 }
 
 export async function handleReply(m: Incoming): Promise<string> {
@@ -93,10 +105,10 @@ export async function handleReply(m: Incoming): Promise<string> {
   const col = await threads();
   const reply = stripQuoted(m.text);
   // Atomically move to the next stage so a webhook retry can't send twice; undo if the email fails.
-  const advance = async (stage: "followed_up" | "done", verdict: string | undefined, action: () => Promise<unknown>) => {
+  const advance = async (stage: "followed_up" | "done" | undefined, verdict: string | undefined, action: () => Promise<unknown>) => {
     const res = await col.updateOne(
       { _id: t._id, stage: t.stage ?? { $exists: false }, seen: { $ne: m.id } },
-      { $set: { stage, ...(verdict ? { verdict } : {}) }, $push: { seen: m.id } },
+      { $set: { ...(stage ? { stage } : {}), ...(verdict ? { verdict } : {}) }, $push: { seen: m.id } },
     );
     if (!res.modifiedCount) return "duplicate";
     try {
@@ -108,17 +120,22 @@ export async function handleReply(m: Incoming): Promise<string> {
       );
       throw e;
     }
-    return verdict ?? stage;
+    return verdict ?? stage ?? "ignored";
   };
 
   if (!t.stage) {
     const intent = await ask(
-      'This answers a cold email asking "are you the technical founder?". Say "optout" only if they ask not to be contacted, call it spam or are clearly not interested; otherwise "continue" (a plain "no, I am the CEO" is "continue").',
-      ["optout", "continue"],
+      'This answers a cold email asking "are you the technical founder of <their startup>?". ' +
+        'Say "yes" if they confirm it in any way or language ("yes", "yep, that\'s me", "I\'m the CTO", "one of them, what\'s up?") or are open to talking. ' +
+        'Say "optout" if they ask not to be contacted, call it spam or are clearly not interested. ' +
+        'Say "other" for anything else, such as a plain no, "I am the CEO, not technical", a question with no answer, or a pointer to someone else.',
+      ["yes", "optout", "other"],
       reply,
     );
     if (intent === "optout") return advance("done", "optout", async () => {});
-    const template = env("FOLLOWUP_TEMPLATE").replace(/\\n/g, "\n");
+    if (intent === "other") return advance(undefined, "other", () => notifyOwner("REPLY", m));
+    const name = await startupName(t, m.subject);
+    const template = (process.env.FOLLOWUP_TEMPLATE || DEFAULT_FOLLOWUP).replace(/\\n/g, "\n").replaceAll("{name}", () => name);
     const subject = /^re:/i.test(m.subject) ? m.subject : `Re: ${m.subject}`;
     return advance("followed_up", undefined, () =>
       send(m.from, subject, template, `followup-${m.id}`, {
@@ -138,5 +155,5 @@ export async function handleReply(m: Incoming): Promise<string> {
   );
   // Anything but a yes keeps the thread open, so a later "yes" is still caught.
   if (verdict !== "yes") return advance("followed_up", verdict, async () => {});
-  return advance("done", verdict, () => notifyProspect(m));
+  return advance("done", verdict, () => notifyOwner("PROSPECT", m));
 }
